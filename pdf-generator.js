@@ -1,75 +1,94 @@
-// BoligEffekt – PDF-generator (Phase 4 overhaul)
-// 10-siders rapport: forside, nåtilstand, tidslinje, Enova-tiltak,
-// detaljert analyse, egenfinansierte tiltak, Enova-pakke, finansiering,
-// forutsetninger.
+// BoligEffekt – PDF-generator (design 2.0, samme uttrykk som nettsiden)
 //
-// VIKTIG: pdf-lib krasjer på emoji. All tekst som tegnes til PDF
-// må gå gjennom safePDF() for å fjerne tegn utenfor Latin-1.
+// Rapporten følger nettsiden: varm bakgrunn, Fraunces i overskrifter,
+// DM Sans i brødtekst, blå aksent, A–G-skalaen som signatur og planen
+// steg for steg. Ingen emoji, gradienter eller glød.
+//
+// Sider (oppgraderingsplan):
+//   1  Forside med sammendrag (merke i dag → etter planen, nøkkeltall)
+//   2  Planen steg for steg (samme rekkefølge og tall som på nettsiden)
+//   3  Boligen i dag (U-verdier, varmetap, EU-direktivet)
+//   4+ Enova-støtte per tiltak, tiltak uten støtte, slik søker du
+//   …  Finansiering og forutsetninger
+// Sidetallet regnes ut til slutt, så rapporten kan bli kortere eller lengre
+// avhengig av hvor mange tiltak som er valgt.
+//
+// Fonter: Fraunces og DM Sans (SIL Open Font License, se assets/fonts/).
+// Tekst går fortsatt gjennom safePDF() for å fjerne emoji og tegn fontene
+// ikke har.
 
-const { PDFDocument, rgb, StandardFonts } = require("pdf-lib");
+const fs = require("fs");
+const path = require("path");
+const { PDFDocument, rgb } = require("pdf-lib");
+const fontkit = require("@pdf-lib/fontkit");
 
 // ─────────────────────────────────────────────────────────────
-// DESIGNSYSTEM (juster fritt — ikke låst inn)
+// DESIGNSYSTEM – samme tokens som C i frontend (src/App.jsx)
 // ─────────────────────────────────────────────────────────────
+function hex(h) {
+  const n = parseInt(h.replace("#", ""), 16);
+  return rgb(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
+}
+
 const COLORS = {
-  primary:       rgb(0.067, 0.227, 0.361),  // navy (BoligEffekt brand)
-  primaryDark:   rgb(0.039, 0.133, 0.220),
-  enova:         rgb(0.165, 0.710, 0.353),  // grønn for Enova-kvalifiserte
-  enovaLight:    rgb(0.882, 0.969, 0.914),
-  egenfin:       rgb(0.40,  0.42,  0.46),   // nøytral grå for egenfinansiert
-  egenfinLight:  rgb(0.93,  0.93,  0.94),
-  accent:        rgb(0.95,  0.65,  0.15),   // amber for highlights
-  accentLight:   rgb(0.99,  0.95,  0.85),
-  textPrimary:   rgb(0.10,  0.12,  0.15),
-  textSecondary: rgb(0.42,  0.48,  0.55),
-  textMuted:     rgb(0.62,  0.67,  0.73),
-  background:    rgb(0.965, 0.961, 0.953),  // cream / off-white
-  card:          rgb(1, 1, 1),
-  border:        rgb(0.94,  0.94,  0.94),
-  // Energimerke-skala (offisielle Enova-farger)
-  gradeA: rgb(0,    0.65, 0.32),
-  gradeB: rgb(0.34, 0.73, 0.28),
-  gradeC: rgb(0.71, 0.83, 0.20),
-  gradeD: rgb(1,    0.82, 0),
-  gradeE: rgb(0.97, 0.58, 0.11),
-  gradeF: rgb(0.93, 0.11, 0.14),
-  gradeG: rgb(0.62, 0.10, 0.13),
+  bg:        hex("#F7F4EE"),  // varm bakgrunn (nettsidens C.bg)
+  card:      hex("#FFFFFF"),
+  section:   hex("#EFE9DF"),
+  line:      hex("#E4DDD2"),
+  ink:       hex("#1F1B16"),  // C.navyDark
+  muted:     hex("#5E554A"),  // C.muted
+  faint:     hex("#857B6F"),
+  accent:    hex("#1B3A5C"),  // C.navy
+  green:     hex("#157A3E"),  // C.green
+  greenTint: hex("#E5F1E9"),
+  gold:      hex("#B45309"),  // C.gold
+  goldTint:  hex("#FBEFE1"),
+  white:     hex("#FFFFFF"),
+  // Bakoverkompatible navn (brukes ikke lenger internt)
+  primary:   hex("#1B3A5C"),
+  enova:     hex("#157A3E"),
 };
 
-const TYPO = {
-  h1: 24, h2: 14, h3: 11, body: 10, small: 8.5, caption: 7.5,
-  lineHeight: 1.4,
+// Offisielle energimerkefarger, samme som ENERGIMERKER i frontend
+const MERKER = ["A", "B", "C", "D", "E", "F", "G"];
+const GRADE_COLORS = {
+  A: hex("#00a651"), B: hex("#57b946"), C: hex("#b5d334"), D: hex("#ffd200"),
+  E: hex("#f7941d"), F: hex("#ed1c24"), G: hex("#9e1a20"),
 };
+const GRADE_TEXT = { A: COLORS.white, B: COLORS.white, C: COLORS.ink, D: COLORS.ink, E: COLORS.white, F: COLORS.white, G: COLORS.white };
+
+const TYPO = { h1: 30, h2: 20, h3: 11.5, body: 9.5, small: 8.5, caption: 7.5, lineHeight: 1.45 };
 
 const LAYOUT = {
-  marginX: 40, marginY: 60,
+  marginX: 48,
   pageWidth: 595, pageHeight: 842,
-  contentWidth: 595 - 80,
-};
-
-const GRADE_COLORS = {
-  A: COLORS.gradeA, B: COLORS.gradeB, C: COLORS.gradeC,
-  D: COLORS.gradeD, E: COLORS.gradeE, F: COLORS.gradeF, G: COLORS.gradeG,
+  contentWidth: 595 - 96,
+  top: 842 - 78,     // første linje under topplinjen
+  bottom: 64,        // laveste y før ny side
 };
 
 // ─────────────────────────────────────────────────────────────
 // TEKSTHJELPERE
 // ─────────────────────────────────────────────────────────────
 
-// Strip tegn utenfor WinAnsi (Latin-1). Helvetica støtter ikke emoji.
+// Fjern tegn fontene ikke har (emoji o.l.). Fontene har æøå, men vi holder
+// oss til Latin-1 så tekst ser lik ut uansett kilde.
 function safePDF(str) {
   return (str || "")
-    .replace(/[\u2713\u2714\u2705]/g, "OK")
-    .replace(/[\u2715-\u2718\u274C]/g, "Nei")
-    .replace(/\u2192/g, "->")
-    .replace(/\u2190/g, "<-")
-    .replace(/\u2022/g, "-")
-    .replace(/\u2264/g, "<=")
-    .replace(/\u2265/g, ">=")
-    .replace(/\u2013/g, "-")     // en-dash → hyphen (Helvetica StdEnc har ikke en-dash)
-    .replace(/\u2014/g, "-")     // em-dash → hyphen
-    // Alle emoji er > U+00FF, så Latin-1-filteret dekker dem:
-    .replace(/[^\x00-\xFF]/g, "");
+    .toString()
+    .replace(/[✓✔✅]/g, "OK")
+    .replace(/[✕-✘❌]/g, "Nei")
+    .replace(/→/g, "->")
+    .replace(/←/g, "<-")
+    .replace(/•/g, "-")
+    .replace(/≤/g, "<=")
+    .replace(/≥/g, ">=")
+    .replace(/–/g, "-")
+    .replace(/—/g, "-")
+    .replace(/ /g, " ")
+    .replace(/[^\x00-\xFF]/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
 function wrapText(text, font, size, maxWidth) {
@@ -78,14 +97,10 @@ function wrapText(text, font, size, maxWidth) {
   let current = "";
   for (const word of words) {
     const test = current ? `${current} ${word}` : word;
-    try {
-      if (font.widthOfTextAtSize(test, size) > maxWidth) {
-        if (current) lines.push(current);
-        current = word;
-      } else {
-        current = test;
-      }
-    } catch (_) {
+    if (font.widthOfTextAtSize(test, size) > maxWidth && current) {
+      lines.push(current);
+      current = word;
+    } else {
       current = test;
     }
   }
@@ -93,997 +108,725 @@ function wrapText(text, font, size, maxWidth) {
   return lines;
 }
 
+// toLocaleString("no") gir smalt mellomrom (U+202F/U+00A0) i nyere Node.
+// Bruk vanlig mellomrom så tallene ser like ut overalt.
+function tall(n) { return Math.round(Number(n) || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, " "); }
+function fmtKr(n) { return `${tall(n)} kr`; }
+function fmtKrÅr(n) { return `${tall(n)} kr/år`; }
+
+// ─────────────────────────────────────────────────────────────
+// FORRETNINGSREGLER (samme som frontend)
+// ─────────────────────────────────────────────────────────────
+
 // Estimert Enova-støtte per tiltak. Frontend sender støtte_snitt = min(25 % av
-// typisk kostnad, makssats). Samme tall vises på nettsiden, i e-post og her.
+// typisk kostnad, makssats). Maks 100 000 kr per bolig (2025–2028).
 const ENOVA_MAKS_PER_BOLIG = 100000;
 function estStøtte(t) { return Math.max(0, Number(t?.støtte_snitt ?? t?.støtte_max ?? 0) || 0); }
 function fmtStøtte(t) { const v = estStøtte(t); return v > 0 ? `ca. ${fmtKr(v)}` : "Ingen"; }
+function nettoKostnad(t) { return Math.max(0, (t.kostnad_snitt || 0) - estStøtte(t)); }
+// Tilbakebetaling etter støtte, samme som "Betaler seg" på nettsiden
+function betalerSeg(t) {
+  const tb = Number(t.tilbakebetaling);
+  if (!Number.isFinite(tb) || tb >= 99) return "-";
+  return tb > 30 ? "over 30 år" : `ca. ${tb} år`;
+}
 
-function fmtKr(n) { return Math.round(n).toLocaleString("no") + " kr"; }
-function fmtKrÅr(n) { return Math.round(n).toLocaleString("no") + " kr/år"; }
+// Energimerke-grenser etter oppvarmet areal (kopi av karakterGrenser i frontend)
+function karakterFor(kwhPerM2, BRA) {
+  const a = Math.max(BRA || 100, 30);
+  const grenser = [
+    ["A", 95 + 800 / a], ["B", 120 + 1600 / a], ["C", 145 + 2500 / a],
+    ["D", 175 + 4100 / a], ["E", 205 + 5800 / a], ["F", 250 + 8000 / a],
+  ];
+  const g = grenser.find(([, maks]) => kwhPerM2 <= maks);
+  return g ? g[0] : "G";
+}
 
-// ─────────────────────────────────────────────────────────────
-// VISUELLE ELEMENTER
-// ─────────────────────────────────────────────────────────────
-
-// Energimerke-skala A→G med markør for dagens og ev. fremtidig merke.
-// Større segmenter (32px høy, ikke 22) — gir mer visuell vekt på forsiden,
-// støtter pdf-skalaens rolle som hovud-visualisering (UI/UX visual hierarchy).
-const ENERGIMERKE_SKALA_HØYDE = 32;
-
-function drawEnergimerkeSkala(side, x, y, width, fraMerke, tilMerke, fontBold) {
-  const segW = width / 7;
-  const segH = ENERGIMERKE_SKALA_HØYDE;
-  const merker = ["A","B","C","D","E","F","G"];
-
-  merker.forEach((m, i) => {
-    side.drawRectangle({
-      x: x + i * segW, y, width: segW - 1.5, height: segH,
-      color: GRADE_COLORS[m],
-    });
-    // Større, sentrert bokstav (15pt vs 11pt)
-    const txtW = fontBold.widthOfTextAtSize(m, 15);
-    side.drawText(m, {
-      x: x + i * segW + (segW - txtW) / 2, y: y + segH / 2 - 5,
-      size: 15, font: fontBold, color: COLORS.card,
-    });
+// Merket etter hvert steg (kopi av planSteg i frontend)
+function planSteg(resultat, tiltak) {
+  const fastDel = resultat.fastLevertPerM2 ?? 59;
+  const oppvDel = resultat.oppvLevertPerM2 ?? Math.max((resultat.kwhPerM2 || 0) - fastDel, 10);
+  let rest = 1;
+  return tiltak.map(t => {
+    rest *= 1 - (t.kWh_pct || 0);
+    const kwhEtter = Math.round(fastDel + oppvDel * rest);
+    return { ...t, kwhEtter, merkeEtter: karakterFor(kwhEtter, resultat.areal) };
   });
+}
 
-  // Markører (trekant peker ned på "I dag", opp på "Etter tiltak")
-  const fraIdx = merker.indexOf(fraMerke);
-  const tilIdx = tilMerke ? merker.indexOf(tilMerke) : -1;
+// Du installerer ikke to varmepumper. Hvis flere er valgt, regner vi med den
+// som sparer mest og viser de andre som alternativer.
+const VARMEPUMPER = ["varmepumpe_ll", "varmepumpe_lv", "bergvarme"];
+function rensTiltak(tiltak) {
+  const vp = tiltak.filter(t => VARMEPUMPER.includes(t.id));
+  if (vp.length <= 1) return { tiltak, alternativer: [] };
+  const beste = vp.reduce((a, b) => ((b.besparelse_kr || 0) > (a.besparelse_kr || 0) ? b : a));
+  return {
+    tiltak: tiltak.filter(t => !VARMEPUMPER.includes(t.id) || t === beste),
+    alternativer: vp.filter(t => t !== beste),
+    valgtVarmepumpe: beste,
+  };
+}
 
-  if (fraIdx >= 0) {
-    const cx = x + fraIdx * segW + segW / 2;
-    drawTriangleDown(side, cx, y + segH + 10, 7, COLORS.primaryDark);
-    const lbl = safePDF("I dag: " + fraMerke);
-    const lblW = fontBold.widthOfTextAtSize(lbl, 9);
-    side.drawText(lbl, {
-      x: cx - lblW / 2, y: y + segH + 22,
-      size: 9, font: fontBold, color: COLORS.primaryDark,
+// ─────────────────────────────────────────────────────────────
+// TEGNEHJELPERE
+// ─────────────────────────────────────────────────────────────
+
+// Avrundet rektangel. pdf-lib sitt drawRectangle har ikke radius, så vi
+// tegner en SVG-sti. (x, y) er nedre venstre hjørne, som ellers i pdf-lib.
+function boks(side, x, y, w, h, { r = 8, color, borderColor, borderWidth = 0.75, opacity } = {}) {
+  r = Math.min(r, w / 2, h / 2);
+  const p = `M ${r} 0 H ${w - r} Q ${w} 0 ${w} ${r} V ${h - r} Q ${w} ${h} ${w - r} ${h} H ${r} Q 0 ${h} 0 ${h - r} V ${r} Q 0 0 ${r} 0 Z`;
+  side.drawSvgPath(p, {
+    x, y: y + h,
+    color, opacity,
+    borderColor, borderWidth: borderColor ? borderWidth : 0,
+  });
+}
+
+function sirkel(side, cx, cy, rad, color) {
+  side.drawCircle({ x: cx, y: cy, size: rad, color });
+}
+
+function T(side, tekst, x, y, font, size, color = COLORS.ink) {
+  side.drawText(safePDF(tekst), { x, y, size, font, color });
+}
+
+function Thøyre(side, tekst, xHøyre, y, font, size, color = COLORS.ink) {
+  const s = safePDF(tekst);
+  side.drawText(s, { x: xHøyre - font.widthOfTextAtSize(s, size), y, size, font, color });
+}
+
+// Avsnitt; returnerer brukt høyde
+function avsnitt(side, tekst, x, y, maxW, font, size, color = COLORS.muted, maksLinjer = 99) {
+  const lh = size * TYPO.lineHeight;
+  const linjer = wrapText(tekst, font, size, maxW).slice(0, maksLinjer);
+  linjer.forEach((l, i) => side.drawText(l, { x, y: y - i * lh, size, font, color }));
+  return linjer.length * lh;
+}
+
+function høydeAvsnitt(tekst, font, size, maxW) {
+  return wrapText(tekst, font, size, maxW).length * size * TYPO.lineHeight;
+}
+
+// Merkebrikke med bokstav
+function merkeBrikke(side, x, y, w, h, merke, f, { opacity = 1, size } = {}) {
+  boks(side, x, y, w, h, { r: Math.min(6, h / 3), color: GRADE_COLORS[merke] || COLORS.faint, opacity });
+  const s = size || Math.min(h * 0.5, 22);
+  const tw = f.sansMed.widthOfTextAtSize(merke, s);
+  side.drawText(merke, {
+    x: x + (w - tw) / 2, y: y + h / 2 - s * 0.36, size: s, font: f.sansMed,
+    color: GRADE_TEXT[merke] || COLORS.white, opacity,
+  });
+}
+
+// A–G-skalaen: aktive merker i full farge, resten dempet
+function skala(side, x, y, w, fra, til, f) {
+  const gap = 5;
+  const segW = (w - gap * 6) / 7;
+  const h = 34;
+  MERKER.forEach((m, i) => {
+    const aktiv = m === fra || m === til;
+    merkeBrikke(side, x + i * (segW + gap), y, segW, h, m, f, { opacity: aktiv ? 1 : 0.28, size: 14 });
+  });
+  const midt = m => x + MERKER.indexOf(m) * (segW + gap) + segW / 2;
+  if (fra && MERKER.includes(fra)) {
+    const lbl = "I dag";
+    T(side, lbl, midt(fra) - f.sansMed.widthOfTextAtSize(lbl, 8.5) / 2, y - 14, f.sansMed, 8.5, COLORS.ink);
+  }
+  if (til && til !== fra && MERKER.includes(til)) {
+    const lbl = "Etter planen";
+    T(side, lbl, midt(til) - f.sansMed.widthOfTextAtSize(lbl, 8.5) / 2, y - 14, f.sansMed, 8.5, COLORS.green);
+  }
+  return h + 18;
+}
+
+// ─────────────────────────────────────────────────────────────
+// SIDEFLYT – topplinje, sideskift og sidetall
+// ─────────────────────────────────────────────────────────────
+class Rapport {
+  constructor(pdf, f, logo, dato) {
+    this.pdf = pdf; this.f = f; this.logo = logo; this.dato = dato;
+    this.side = null; this.y = 0; this.tittel = "";
+  }
+
+  bakgrunn(side) {
+    side.drawRectangle({ x: 0, y: 0, width: LAYOUT.pageWidth, height: LAYOUT.pageHeight, color: COLORS.bg });
+  }
+
+  topplinje(side) {
+    const { f } = this;
+    const yTop = LAYOUT.pageHeight - 44;
+    if (this.logo) side.drawImage(this.logo, { x: LAYOUT.marginX, y: yTop - 4, width: 16, height: 16 });
+    T(side, "BoligEffekt", LAYOUT.marginX + (this.logo ? 22 : 0), yTop, f.serif, 11.5, COLORS.ink);
+    Thøyre(side, this.dato, LAYOUT.pageWidth - LAYOUT.marginX, yTop + 1, f.sans, 8, COLORS.muted);
+    side.drawLine({
+      start: { x: LAYOUT.marginX, y: yTop - 14 }, end: { x: LAYOUT.pageWidth - LAYOUT.marginX, y: yTop - 14 },
+      thickness: 0.6, color: COLORS.line,
     });
   }
-  if (tilIdx >= 0 && tilIdx !== fraIdx) {
-    const cx = x + tilIdx * segW + segW / 2;
-    drawTriangleUp(side, cx, y - 10, 7, COLORS.enova);
-    const lbl = safePDF("Etter tiltak: " + tilMerke);
-    const lblW = fontBold.widthOfTextAtSize(lbl, 9);
-    side.drawText(lbl, {
-      x: cx - lblW / 2, y: y - 24,
-      size: 9, font: fontBold, color: COLORS.enova,
-    });
+
+  nySide(etikett, tittel, ingress) {
+    const { f } = this;
+    const side = this.pdf.addPage([LAYOUT.pageWidth, LAYOUT.pageHeight]);
+    this.bakgrunn(side);
+    this.topplinje(side);
+    this.side = side;
+    this.tittel = tittel;
+    this.etikett = etikett;
+    let y = LAYOUT.top - 10;
+    if (etikett) { T(side, etikett.toUpperCase(), LAYOUT.marginX, y, f.sansMed, 8, COLORS.accent); y -= 26; }
+    if (tittel) {
+      const linjer = wrapText(tittel, f.serif, TYPO.h2 + 4, LAYOUT.contentWidth);
+      linjer.forEach((l, i) => side.drawText(l, { x: LAYOUT.marginX, y: y - i * 28, size: TYPO.h2 + 4, font: f.serif, color: COLORS.ink }));
+      y -= (linjer.length - 1) * 28 + 20;
+    }
+    if (ingress) {
+      y -= avsnitt(side, ingress, LAYOUT.marginX, y, LAYOUT.contentWidth - 40, f.sans, 10, COLORS.muted) + 6;
+    }
+    this.y = y - 8;
+    return side;
   }
-}
 
-// Trekant-markører via SVG-path (presis, ikke pikselert som rektangel-stack)
-function drawTriangleDown(side, cx, cy, size, color) {
-  const path = `M ${cx - size} ${cy + size} L ${cx + size} ${cy + size} L ${cx} ${cy - size} Z`;
-  side.drawSvgPath(path, { color, borderColor: color, borderWidth: 0 });
-}
+  // Sørg for plass til h punkter; ellers ny side med samme tittel
+  plass(h) {
+    if (this.y - h < LAYOUT.bottom) this.nySide(this.etikett, `${this.tittel} (forts.)`);
+  }
 
-function drawTriangleUp(side, cx, cy, size, color) {
-  const path = `M ${cx - size} ${cy - size} L ${cx + size} ${cy - size} L ${cx} ${cy + size} Z`;
-  side.drawSvgPath(path, { color, borderColor: color, borderWidth: 0 });
-}
+  overskrift(tekst) {
+    this.plass(40);
+    T(this.side, tekst, LAYOUT.marginX, this.y, this.f.serif, 14, COLORS.ink);
+    this.y -= 20;
+  }
 
-// Stablet horisontal stolpe — varmetapsfordeling
-function drawVarmetapsfordeling(side, x, y, width, segments, fontNormal, fontBold) {
-  const total = segments.reduce((s, seg) => s + seg.pct, 0) || 1;
-  const barH = 20;
-  let cursorX = x;
+  tekst(tekst, { size = TYPO.body, color = COLORS.muted, font } = {}) {
+    const h = høydeAvsnitt(tekst, font || this.f.sans, size, LAYOUT.contentWidth);
+    this.plass(h);
+    this.y -= avsnitt(this.side, tekst, LAYOUT.marginX, this.y, LAYOUT.contentWidth, font || this.f.sans, size, color) + 4;
+  }
 
-  segments.forEach((seg, i) => {
-    const w = (seg.pct / total) * width;
-    side.drawRectangle({
-      x: cursorX, y, width: w - 0.5, height: barH,
-      color: seg.color || COLORS.primary,
-    });
-    if (w > 35) {
-      side.drawText(safePDF(`${Math.round(seg.pct)}%`), {
-        x: cursorX + w / 2 - 8, y: y + barH / 2 - 3,
-        size: 8, font: fontBold, color: COLORS.card,
+  // Farget merknad (grønn = positiv, gull = obs, nøytral = section)
+  merknad(tekst, { tone = "nøytral", tittel } = {}) {
+    const { f } = this;
+    const farger = {
+      grønn: [COLORS.greenTint, COLORS.green],
+      gull: [COLORS.goldTint, COLORS.gold],
+      nøytral: [COLORS.section, COLORS.ink],
+    }[tone];
+    const innW = LAYOUT.contentWidth - 28;
+    const h = (tittel ? 16 : 0) + høydeAvsnitt(tekst, f.sans, 9, innW) + 20;
+    this.plass(h + 8);
+    boks(this.side, LAYOUT.marginX, this.y - h + 10, LAYOUT.contentWidth, h, { r: 8, color: farger[0] });
+    let yy = this.y - 6;
+    if (tittel) { T(this.side, tittel, LAYOUT.marginX + 14, yy, f.sansMed, 9.5, farger[1]); yy -= 16; }
+    avsnitt(this.side, tekst, LAYOUT.marginX + 14, yy, innW, f.sans, 9, tone === "nøytral" ? COLORS.muted : COLORS.ink);
+    this.y -= h + 8;
+  }
+
+  // Bunntekst og "Side x av y" på alle sider til slutt
+  bunntekst() {
+    const { f } = this;
+    const sider = this.pdf.getPages();
+    sider.forEach((side, i) => {
+      side.drawLine({
+        start: { x: LAYOUT.marginX, y: 40 }, end: { x: LAYOUT.pageWidth - LAYOUT.marginX, y: 40 },
+        thickness: 0.6, color: COLORS.line,
       });
-    }
-    cursorX += w;
-  });
-
-  // Legende under stolpen — wrap til ny linje hvis bredden overskrides
-  // (skill §10: legend-visible — sørger for at alle labels vises uten avkutting)
-  const legendItemGap = 18;   // ekstra gap mellom items
-  const swatchW = 9;
-  const legendY0 = y - 18;
-  let legX = x;
-  let legY = legendY0;
-  segments.forEach((seg) => {
-    const labelW = fontNormal.widthOfTextAtSize(safePDF(seg.label), 8);
-    const itemW  = swatchW + 5 + labelW + legendItemGap;
-    if (legX + itemW > x + width) {
-      legX = x;
-      legY -= 14;
-    }
-    side.drawRectangle({
-      x: legX, y: legY, width: swatchW, height: 9,
-      color: seg.color || COLORS.primary,
+      T(side, "Estimat fra BoligEffekt, ikke et offisielt energimerke. boligeffekt.no", LAYOUT.marginX, 26, f.sans, 7.5, COLORS.faint);
+      Thøyre(side, `Side ${i + 1} av ${sider.length}`, LAYOUT.pageWidth - LAYOUT.marginX, 26, f.sans, 7.5, COLORS.faint);
     });
-    side.drawText(safePDF(seg.label), {
-      x: legX + swatchW + 5, y: legY + 1,
-      size: 8, font: fontNormal, color: COLORS.textSecondary,
-    });
-    legX += itemW;
-  });
-}
-
-// Tidslinje — år 0-10 med tiltak markert
-// Tidslinje-arealets dimensjoner
-const TIDSLINJE_RADER = 4;
-const TIDSLINJE_RAD_H = 16;
-const TIDSLINJE_HØYDE = TIDSLINJE_RADER * TIDSLINJE_RAD_H + 30;  // ~94px (tiltak + akse + labels)
-
-// Tegner tidslinje. yTopp = ØVERSTE punkt for arealet — funksjonen tegner 100px nedover.
-// Tiltak plasseres i 4 rader OVER aksen, aksen + årmerker nederst.
-function drawTidslinje(side, x, yTopp, width, tiltakMedTidspunkt, fontNormal, fontBold) {
-  const blokkH = 12;
-  const akseY  = yTopp - TIDSLINJE_RADER * TIDSLINJE_RAD_H - 6;
-
-  // Tiltak-blokker (rad 0 øverst, rad 3 rett over aksen)
-  tiltakMedTidspunkt.forEach((t, i) => {
-    const px = x + (t.startÅr / 10) * width;
-    const w  = Math.max(((t.varighet || 0.3) / 10) * width, 4);
-    const rad = i % TIDSLINJE_RADER;
-    const blockY = yTopp - rad * TIDSLINJE_RAD_H - blokkH - 2;
-    const c = t.kategori === "egenfinansiert" ? COLORS.egenfin : COLORS.enova;
-    side.drawRectangle({
-      x: px, y: blockY, width: w, height: blokkH,
-      color: c, borderRadius: 2,
-    });
-    side.drawText(safePDF(t.navn.slice(0, 26)), {
-      x: px + w + 4, y: blockY + 3,
-      size: 7, font: fontBold, color: COLORS.textPrimary,
-    });
-  });
-
-  // Akse nederst
-  side.drawRectangle({ x, y: akseY, width, height: 1.5, color: COLORS.textSecondary });
-
-  // Årmerker (tick + label under aksen)
-  for (let år = 0; år <= 10; år++) {
-    const px = x + (år / 10) * width;
-    side.drawRectangle({ x: px - 0.5, y: akseY - 4, width: 1, height: 8, color: COLORS.textSecondary });
-    if (år % 2 === 0) {
-      side.drawText(`År ${år}`, {
-        x: px - 10, y: akseY - 16,
-        size: 7, font: fontNormal, color: COLORS.textSecondary,
-      });
-    }
   }
 }
 
-// Liten payback-graf — kumulativ besparelse vs investering.
-// (skill §10: chart axis-labels + direct-labeling — krysspunktet markeres
-// tydelig og hovedlinjene har tekstetiketter direkte ved linjen)
-function drawPaybackGraf(side, x, y, w, h, kostnad, besparelseÅrlig, fontNormal, fontBold) {
-  if (besparelseÅrlig <= 0) return;
-  const år = 10;
-  const maxVerdi = Math.max(kostnad, besparelseÅrlig * år) * 1.05;  // headroom over linjen
-  const yScale = h / maxVerdi;
-  const xScale = w / år;
-
-  // Bakgrunn med subtil bunnramme (rolig "card"-følelse for grafen)
-  side.drawRectangle({ x: x - 2, y: y - 2, width: w + 4, height: h + 4, color: COLORS.background, borderRadius: 2 });
-
-  // Akser
-  side.drawRectangle({ x, y, width: 0.8, height: h, color: COLORS.textMuted });
-  side.drawRectangle({ x, y, width: w, height: 0.8, color: COLORS.textMuted });
-
-  // Investeringslinje (stiplet horisontal)
-  const invY = y + kostnad * yScale;
-  for (let i = 0; i < w; i += 4) {
-    side.drawRectangle({ x: x + i, y: invY, width: 2, height: 0.8, color: COLORS.egenfin });
-  }
-  side.drawText(`Investering ${fmtKr(kostnad)}`, {
-    x: x + 4, y: invY + 3, size: 6.5, font: fontBold, color: COLORS.egenfin,
-  });
-
-  // Besparelseskurve (kumulativ, lineær)
-  for (let år1 = 1; år1 <= år; år1++) {
-    const px1 = x + (år1 - 1) * xScale;
-    const py1 = y + (besparelseÅrlig * (år1 - 1)) * yScale;
-    const px2 = x + år1 * xScale;
-    const py2 = y + (besparelseÅrlig * år1) * yScale;
-    const dx = px2 - px1, dy = py2 - py1;
-    const steg = Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)));
-    for (let s = 0; s < steg; s++) {
-      side.drawRectangle({
-        x: px1 + (dx * s / steg), y: py1 + (dy * s / steg),
-        width: 1.4, height: 1.4, color: COLORS.enova,
-      });
-    }
-  }
-
-  // Krysspunkt-marker (payback-tidspunkt)
-  const paybackÅr = kostnad / besparelseÅrlig;
-  if (paybackÅr <= år) {
-    const cx = x + paybackÅr * xScale;
-    const cy = y + kostnad * yScale;
-    // Outer ring + inner dot for tydelighet
-    side.drawRectangle({ x: cx - 4, y: cy - 4, width: 8, height: 8, color: COLORS.accent, borderRadius: 4 });
-    side.drawRectangle({ x: cx - 1.5, y: cy - 1.5, width: 3, height: 3, color: COLORS.card, borderRadius: 1.5 });
-    // Etikett under krysspunktet
-    const lbl = `Payback: ${paybackÅr.toFixed(1)} år`;
-    side.drawText(lbl, {
-      x: cx - fontBold.widthOfTextAtSize(lbl, 7) / 2,
-      y: y - 10,
-      size: 7, font: fontBold, color: COLORS.accent,
-    });
-  }
-
-  // Akse-endepunkts-etikett (10 år)
-  side.drawText(`${år} år`, {
-    x: x + w - 12, y: y - 10, size: 6.5, font: fontNormal, color: COLORS.textMuted,
+// Rad med nøkkeltall (label over, verdi under) inne i et kort
+function nøkkeltall(side, x, y, w, felter, f, { verdiSize = 10.5 } = {}) {
+  const kolW = w / felter.length;
+  felter.forEach(([lbl, verdi, farge], i) => {
+    T(side, lbl, x + i * kolW, y, f.sans, 8, COLORS.muted);
+    T(side, verdi, x + i * kolW, y - 15, f.sansMed, verdiSize, farge || COLORS.ink);
   });
 }
 
 // ─────────────────────────────────────────────────────────────
-// SIDE-LAYOUT-HJELPERE
+// SIDER
 // ─────────────────────────────────────────────────────────────
 
-function sideHeader(side, undertittel, sidenr, totalt, fontNormal, fontBold) {
-  side.drawRectangle({ x: 0, y: LAYOUT.pageHeight - 72, width: LAYOUT.pageWidth, height: 72, color: COLORS.primary });
-  side.drawRectangle({ x: 0, y: LAYOUT.pageHeight - 74, width: LAYOUT.pageWidth, height: 2, color: COLORS.enova });
-  side.drawText("BoligEffekt", { x: 40, y: LAYOUT.pageHeight - 44, size: 20, font: fontBold, color: COLORS.card });
-  side.drawText(safePDF(undertittel), {
-    x: 40, y: LAYOUT.pageHeight - 62,
-    size: 9.5, font: fontNormal, color: rgb(0.65, 0.85, 0.65),
-  });
-  side.drawText(`Side ${sidenr} av ${totalt}`, {
-    x: LAYOUT.pageWidth - 80, y: LAYOUT.pageHeight - 52,
-    size: 8, font: fontNormal, color: rgb(0.55, 0.65, 0.75),
-  });
-}
+function tegnForside(r, d) {
+  const { f } = r;
+  const side = r.pdf.addPage([LAYOUT.pageWidth, LAYOUT.pageHeight]);
+  r.bakgrunn(side);
+  r.side = side;
+  const X = LAYOUT.marginX, W = LAYOUT.contentWidth;
 
-function footer(side, fontNormal, fontBold) {
-  side.drawRectangle({ x: 0, y: 0, width: LAYOUT.pageWidth, height: 40, color: COLORS.background });
-  side.drawRectangle({ x: 0, y: 40, width: LAYOUT.pageWidth, height: 1, color: COLORS.border });
-  side.drawText(safePDF("BoligEffekt - Estimat basert på NS-EN ISO 52000 og TEK-historikk - Ikke offisielt energimerke"), {
-    x: 40, y: 14, size: 7, font: fontNormal, color: COLORS.textSecondary,
-  });
-  side.drawText("boligeffekt.no", {
-    x: LAYOUT.pageWidth - 100, y: 14,
-    size: 7, font: fontBold, color: COLORS.primary,
-  });
-}
-
-function seksjonHeader(side, tekst, x, y, fontBold) {
-  side.drawRectangle({ x, y: y - 2, width: 3, height: 16, color: COLORS.enova });
-  side.drawText(safePDF(tekst), { x: x + 10, y, size: 11, font: fontBold, color: COLORS.primary });
-}
-
-// ─────────────────────────────────────────────────────────────
-// FORSIDE (cover page)
-// ─────────────────────────────────────────────────────────────
-// Ren, profesjonell forside. Logo som tekst-wordmark (pdf-lib krasjer
-// på emoji, og vi vil ikke embedde PNG fra disk for å holde det lett).
-function tegnForside(pdfDoc, data, fontNormal, fontBold) {
-  const side = pdfDoc.addPage([LAYOUT.pageWidth, LAYOUT.pageHeight]);
-  const adresse = (data && data.input && typeof data.input.adresse === "string")
-    ? data.input.adresse.trim()
-    : "";
-  const dato = new Date().toLocaleDateString("nb-NO", { day: "2-digit", month: "long", year: "numeric" });
-
-  // Navy hero-bånd øverst (samme palette som rapportsidene)
-  side.drawRectangle({
-    x: 0, y: LAYOUT.pageHeight - 180,
-    width: LAYOUT.pageWidth, height: 180,
-    color: COLORS.primary,
-  });
-  // Tynn grønn aksent-strek under båndet
-  side.drawRectangle({
-    x: 0, y: LAYOUT.pageHeight - 184,
-    width: LAYOUT.pageWidth, height: 4,
-    color: COLORS.enova,
-  });
-
-  // Logo som wordmark
-  side.drawText("BoligEffekt", {
-    x: LAYOUT.marginX, y: LAYOUT.pageHeight - 110,
-    size: 36, font: fontBold, color: COLORS.card,
-  });
-  side.drawText(safePDF("Estimat basert pa NS-EN ISO 52000 og TEK-historikk"), {
-    x: LAYOUT.marginX, y: LAYOUT.pageHeight - 135,
-    size: 10, font: fontNormal, color: rgb(0.78, 0.88, 0.78),
-  });
+  // Logo og navn
+  let y = LAYOUT.pageHeight - 64;
+  if (r.logo) side.drawImage(r.logo, { x: X, y: y - 8, width: 30, height: 30 });
+  T(side, "BoligEffekt", X + (r.logo ? 38 : 0), y, f.serif, 17, COLORS.ink);
+  Thøyre(side, r.dato, X + W, y + 2, f.sans, 8.5, COLORS.muted);
 
   // Tittel
-  const titteY = LAYOUT.pageHeight - 280;
-  side.drawText(safePDF("Energivurdering"), {
-    x: LAYOUT.marginX, y: titteY,
-    size: 40, font: fontBold, color: COLORS.primaryDark,
-  });
-  // Aksent-linje under tittel
-  side.drawRectangle({
-    x: LAYOUT.marginX, y: titteY - 14,
-    width: 80, height: 3, color: COLORS.enova,
-  });
-
-  // Adresse (utelat hvis tom)
-  let metaY = titteY - 70;
-  if (adresse) {
-    const adresseLinjer = wrapText(adresse, fontBold, 16, LAYOUT.contentWidth);
-    side.drawText(safePDF("Bolig"), {
-      x: LAYOUT.marginX, y: metaY,
-      size: 8.5, font: fontBold, color: COLORS.textMuted,
-    });
-    metaY -= 18;
-    adresseLinjer.slice(0, 2).forEach(linje => {
-      side.drawText(safePDF(linje), {
-        x: LAYOUT.marginX, y: metaY,
-        size: 16, font: fontBold, color: COLORS.textPrimary,
-      });
-      metaY -= 22;
-    });
-    metaY -= 12;
+  y -= 70;
+  T(side, d.pakke === "oppgraderingsplan" ? "OPPGRADERINGSPLAN" : "ENERGIRAPPORT", X, y, f.sansMed, 8.5, COLORS.accent);
+  y -= 38;
+  const tittel = d.sluttMerke && d.sluttMerke !== d.merkeNå
+    ? `Din plan fra ${d.merkeNå} til ${d.sluttMerke}`
+    : `Boligen din har estimert merke ${d.merkeNå || "-"}`;
+  wrapText(tittel, f.serif, 32, W).forEach((l, i) => side.drawText(l, { x: X, y: y - i * 38, size: 32, font: f.serif, color: COLORS.ink }));
+  y -= 30;
+  const ingress = d.steg.length
+    ? `${d.steg.length} ${d.steg.length === 1 ? "tiltak" : "tiltak"} i en rekkefølge du kan følge ett steg om gangen. Tallene er estimert ut fra byggeår, areal, klima og oppvarming.`
+    : "Tallene er estimert ut fra byggeår, areal, klima og oppvarming.";
+  y -= avsnitt(side, ingress, X, y, W - 60, f.sans, 10.5, COLORS.muted) + 4;
+  if (d.adresse) {
+    T(side, d.adresse, X, y, f.sansMed, 10.5, COLORS.ink);
+    y -= 18;
   }
 
-  // Dato
-  side.drawText(safePDF("Rapportdato"), {
-    x: LAYOUT.marginX, y: metaY,
-    size: 8.5, font: fontBold, color: COLORS.textMuted,
+  // Skala-kort
+  y -= 14;
+  const kortH = 132;
+  boks(side, X, y - kortH, W, kortH, { r: 12, color: COLORS.card, borderColor: COLORS.line });
+  T(side, "Estimert energimerke", X + 20, y - 26, f.sansMed, 10, COLORS.ink);
+  skala(side, X + 20, y - 78, W - 40, d.merkeNå, d.sluttMerke, f);
+  const kwhTekst = d.sluttMerke && d.sluttMerke !== d.merkeNå
+    ? `I dag ca. ${tall(d.kwhNå)} kWh/m² per år. Etter planen ca. ${tall(d.kwhEtter)} kWh/m².`
+    : `Ca. ${tall(d.kwhNå)} kWh/m² levert energi per år.`;
+  T(side, kwhTekst, X + 20, y - 116, f.sans, 9, COLORS.muted);
+  y -= kortH + 16;
+
+  // Nøkkeltall: fire kort
+  const kort = [
+    ["Sparer per år", fmtKr(d.totBes), COLORS.green],
+    ["Enova-støtte (estimert)", d.totStøtte > 0 ? `ca. ${fmtKr(d.totStøtte)}` : "Ingen", d.totStøtte > 0 ? COLORS.green : COLORS.ink],
+    ["Kostnad etter støtte", fmtKr(d.totNetto), COLORS.ink],
+    ["Betaler seg på", d.totBes > 0 ? `ca. ${Math.max(1, Math.round(d.totNetto / d.totBes))} år` : "-", COLORS.ink],
+  ];
+  const gap = 10, kW = (W - gap * 3) / 4, kH = 62;
+  kort.forEach(([lbl, v, farge], i) => {
+    const kx = X + i * (kW + gap);
+    boks(side, kx, y - kH, kW, kH, { r: 10, color: COLORS.card, borderColor: COLORS.line });
+    T(side, lbl, kx + 12, y - 20, f.sans, 8, COLORS.muted);
+    T(side, v, kx + 12, y - 44, f.serif, 15, farge);
   });
-  metaY -= 18;
-  side.drawText(safePDF(dato), {
-    x: LAYOUT.marginX, y: metaY,
-    size: 14, font: fontNormal, color: COLORS.textPrimary,
+  y -= kH + 22;
+
+  // Boligdata
+  const boligH = 92;
+  boks(side, X, y - boligH, W, boligH, { r: 12, color: COLORS.section });
+  T(side, "Boligen", X + 20, y - 24, f.sansMed, 10, COLORS.ink);
+  const rader = [
+    ["Byggeår", d.bygLabel], ["Boligtype", d.boligLabel], ["Oppvarmet areal", d.areal ? `${d.areal} m²` : "-"],
+    ["Klimasone", d.klimaLabel], ["Oppvarming i dag", d.oppvLabel], ["Energi per år", d.totalKwh ? `ca. ${tall(d.totalKwh)} kWh` : "-"],
+  ];
+  const kolW = (W - 40) / 3;
+  rader.forEach(([k, v], i) => {
+    const kx = X + 20 + (i % 3) * kolW;
+    const ky = y - 46 - Math.floor(i / 3) * 28;
+    T(side, k, kx, ky, f.sans, 7.5, COLORS.muted);
+    const vv = wrapText(v || "-", f.sansMed, 9, kolW - 10)[0] || "-";
+    T(side, vv, kx, ky - 12, f.sansMed, 9, COLORS.ink);
+  });
+  y -= boligH + 22;
+
+  // Neste steg
+  if (d.pakke === "oppgraderingsplan" && d.steg.length) {
+    T(side, "Slik bruker du rapporten", X, y, f.serif, 13, COLORS.ink);
+    y -= 20;
+    const punkter = [
+      "Se planen steg for steg på neste side. Den har samme rekkefølge som på nettsiden.",
+      d.enovaAntall > 0
+        ? "Søk Enova før du bestiller arbeidet. Fakturaene må være datert etter at du har fått svar."
+        : "Ingen av tiltakene du valgte gir Enova-støtte, så du kan bestille når du vil.",
+      "Hent skriftlige tilbud. Tallene her er estimater, ikke priser.",
+    ];
+    punkter.forEach((p, i) => {
+      sirkel(side, X + 8, y + 3, 8, COLORS.accent);
+      const n = String(i + 1);
+      T(side, n, X + 8 - f.sansMed.widthOfTextAtSize(n, 8) / 2, y, f.sansMed, 8, COLORS.white);
+      y -= avsnitt(side, p, X + 24, y, W - 24, f.sans, 9.5, COLORS.ink) + 6;
+    });
+  }
+}
+
+function tegnPlan(r, d) {
+  const { f } = r;
+  const X = LAYOUT.marginX, W = LAYOUT.contentWidth;
+  const til = d.sluttMerke || d.merkeNå;
+  r.nySide("Din plan",
+    til !== d.merkeNå ? `Fra ${d.merkeNå} til ${til}, i ${d.steg.length} steg` : `Planen, i ${d.steg.length} steg`,
+    "Rekkefølgen starter med det som betaler seg raskest. Du kan ta ett steg om gangen.");
+
+  // Merket etter hvert steg
+  const kolonner = [{ etikett: "I dag", m: d.merkeNå }, ...d.steg.map((t, i) => ({ etikett: `Etter steg ${i + 1}`, m: t.merkeEtter }))];
+  const gap = 6;
+  const kW = Math.min(90, (W - gap * (kolonner.length - 1)) / kolonner.length);
+  kolonner.forEach((k, i) => {
+    const kx = X + i * (kW + gap);
+    T(r.side, k.etikett, kx, r.y, f.sans, 8, COLORS.muted);
+    boks(r.side, kx, r.y - 16, kW, 8, { r: 4, color: GRADE_COLORS[k.m] || COLORS.faint });
+    T(r.side, k.m || "-", kx, r.y - 32, f.sansMed, 11, COLORS.ink);
+  });
+  r.y -= 54;
+
+  // Ett kort per steg
+  d.steg.forEach((t, i) => {
+    const forrige = i === 0 ? d.merkeNå : d.steg[i - 1].merkeEtter;
+    const nytt = t.merkeEtter !== forrige;
+    const beskrivelse = t.beskrivelse ? wrapText(t.beskrivelse, f.sans, 8.5, W - 70).slice(0, 2) : [];
+    const h = 78 + beskrivelse.length * 12;
+    r.plass(h + 10);
+    const top = r.y;
+    boks(r.side, X, top - h, W, h, { r: 12, color: COLORS.card, borderColor: COLORS.line });
+    sirkel(r.side, X + 26, top - 24, 11, COLORS.accent);
+    const n = String(i + 1);
+    T(r.side, n, X + 26 - f.sansMed.widthOfTextAtSize(n, 9.5) / 2, top - 27.5, f.sansMed, 9.5, COLORS.white);
+    T(r.side, t.navn || "-", X + 48, top - 28, f.sansMed, 11, COLORS.ink);
+    Thøyre(r.side, nytt ? `Gir merke ${t.merkeEtter}` : `Fortsatt ${t.merkeEtter}`, X + W - 16, top - 28, f.sansMed, 9, nytt ? COLORS.green : COLORS.muted);
+    let yy = top - 44;
+    beskrivelse.forEach(l => { r.side.drawText(l, { x: X + 48, y: yy, size: 8.5, font: f.sans, color: COLORS.muted }); yy -= 12; });
+    nøkkeltall(r.side, X + 48, yy - 4, W - 64, [
+      ["Kostnad", `ca. ${fmtKr(t.kostnad_snitt || 0)}`],
+      ["Enova", estStøtte(t) > 0 ? `ca. ${fmtKr(estStøtte(t))}` : "Ingen støtte", estStøtte(t) > 0 ? COLORS.green : COLORS.muted],
+      ["Sparer", `${fmtKr(t.besparelse_kr || 0)}/år`],
+      ["Betaler seg", betalerSeg(t)],
+    ], f, { verdiSize: 9.5 });
+    r.y -= h + 10;
   });
 
-  // Bunntekst
-  side.drawRectangle({
-    x: 0, y: 0, width: LAYOUT.pageWidth, height: 1,
-    color: COLORS.border,
+  // Sum
+  r.plass(70);
+  const sumH = 58;
+  boks(r.side, X, r.y - sumH, W, sumH, { r: 12, color: COLORS.section });
+  nøkkeltall(r.side, X + 20, r.y - 20, W - 40, [
+    ["Samlet kostnad", `ca. ${fmtKr(d.totInv)}`],
+    ["Enova-støtte", d.totStøtte > 0 ? `ca. ${fmtKr(d.totStøtte)}` : "Ingen", d.totStøtte > 0 ? COLORS.green : COLORS.ink],
+    ["Etter støtte", fmtKr(d.totNetto)],
+    ["Sparer per år", fmtKr(d.totBes), COLORS.green],
+  ], f, { verdiSize: 11 });
+  r.y -= sumH + 14;
+
+  // Forklaringer
+  if (d.alternativer.length) {
+    r.merknad(
+      `Du valgte flere varmepumper. Et hus trenger bare én, så vi har regnet med ${d.valgtVarmepumpe.navn}, som sparer mest. ` +
+      `${d.alternativer.map(t => t.navn).join(" og ")} er et alternativ, ikke et tillegg, og er ikke tatt med i summene.`,
+      { tone: "gull", tittel: "Bare én varmepumpe er regnet med" });
+  }
+  const harVP = d.steg.some(t => VARMEPUMPER.includes(t.id));
+  const harKlimaskjerm = d.steg.some(t => ["tetting", "isolering_loft", "isolering_vegger", "vinduer", "ytterdører"].includes(t.id));
+  if (harVP && harKlimaskjerm) {
+    r.merknad("Planen er sortert etter hva som betaler seg raskest. Gjør du både isolering og varmepumpe, er det lurt å isolere og tette først. Da kan installatøren velge riktig størrelse på pumpen, og du betaler ikke for en større pumpe enn du trenger.",
+      { tone: "nøytral", tittel: "Tips om rekkefølgen" });
+  }
+  r.tekst(
+    "Merket etter hvert steg er et estimat. Når flere tiltak kombineres, sparer de litt mindre enn summen av hvert enkelt, og det er tatt med her." +
+    (harVP ? " Energimerket regnes ut fra hvor mye energi boligen kjøper. En varmepumpe kan derfor flytte merket mye, selv om huset ikke blir tettere." : ""),
+    { size: 8.5 });
+}
+
+function tegnNåtilstand(r, d, res) {
+  const { f } = r;
+  const X = LAYOUT.marginX, W = LAYOUT.contentWidth;
+  const byg = res.bygData || {};
+  r.nySide("Boligen i dag", "Slik er boligen bygget",
+    `Verdiene er typiske for boliger fra ${d.bygLabel}. De er ikke målt i din bolig.`);
+
+  // U-verdier
+  const rader = [
+    ["Yttervegger", byg.u_vegg, "W/m²K"],
+    ["Tak og loft", byg.u_tak, "W/m²K"],
+    ["Gulv mot grunn", byg.u_gulv, "W/m²K"],
+    ["Vinduer", byg.u_vindu, "W/m²K"],
+    ["Lufttetthet (n50)", byg.lufttetthet, "luftvekslinger per time"],
+  ];
+  const radH = 24;
+  const h = rader.length * radH + 40;
+  r.plass(h);
+  boks(r.side, X, r.y - h, W, h, { r: 12, color: COLORS.card, borderColor: COLORS.line });
+  T(r.side, "Varmetap gjennom bygningsdelene (U-verdi)", X + 20, r.y - 22, f.sansMed, 10, COLORS.ink);
+  Thøyre(r.side, "Lavere tall er bedre", X + W - 20, r.y - 22, f.sans, 8, COLORS.muted);
+  rader.forEach(([k, v, enhet], i) => {
+    const ry = r.y - 46 - i * radH;
+    if (i > 0) r.side.drawLine({ start: { x: X + 20, y: ry + 15 }, end: { x: X + W - 20, y: ry + 15 }, thickness: 0.5, color: COLORS.line });
+    T(r.side, k, X + 20, ry, f.sans, 9.5, COLORS.ink);
+    Thøyre(r.side, v != null ? `${String(v).replace(".", ",")} ${enhet}` : "-", X + W - 20, ry, f.sansMed, 9.5, COLORS.ink);
   });
-  side.drawText(safePDF("Utarbeidet av BoligEffekt"), {
-    x: LAYOUT.marginX, y: 50,
-    size: 11, font: fontBold, color: COLORS.primary,
+  r.y -= h + 22;
+
+  // Varmetap
+  r.overskrift("Hvor varmen forsvinner");
+  const seg = [
+    ["Yttervegger", 28, hex("#1B3A5C")], ["Vinduer og dører", 22, hex("#46688C")],
+    ["Tak og loft", 20, hex("#7D97B2")], ["Luftlekkasje", 18, hex("#B9C6D3")], ["Gulv", 12, hex("#D8CDBC")],
+  ];
+  r.plass(70);
+  let cx = X;
+  seg.forEach(([, pct, farge], i) => {
+    const w = (pct / 100) * W;
+    boks(r.side, cx, r.y - 18, w - (i < seg.length - 1 ? 2 : 0), 18, { r: 4, color: farge });
+    cx += w;
   });
-  side.drawText(safePDF("boligeffekt.no"), {
-    x: LAYOUT.pageWidth - LAYOUT.marginX - fontNormal.widthOfTextAtSize("boligeffekt.no", 10), y: 50,
-    size: 10, font: fontNormal, color: COLORS.textSecondary,
+  r.y -= 34;
+  let lx = X;
+  seg.forEach(([lbl, pct, farge]) => {
+    const tekst = `${lbl} ${pct} %`;
+    const w = 14 + f.sans.widthOfTextAtSize(tekst, 8) + 16;
+    if (lx + w > X + W) { lx = X; r.y -= 14; }
+    boks(r.side, lx, r.y - 1, 8, 8, { r: 2, color: farge });
+    T(r.side, tekst, lx + 12, r.y, f.sans, 8, COLORS.muted);
+    lx += w;
   });
+  r.y -= 16;
+  r.tekst("Typisk fordeling for en enebolig. Den faktiske fordelingen i ditt hus kan bare måles ved en befaring.", { size: 8.5 });
+  r.y -= 10;
+
+  // Hva betyr karakteren
+  r.overskrift("Hva betyr merket?");
+  r.tekst(`Boligen din har estimert merke ${d.merkeNå} (ca. ${tall(d.kwhNå)} kWh/m² levert energi per år). ` +
+    (d.sluttMerke !== d.merkeNå ? `Med planen i denne rapporten kan den nå estimert merke ${d.sluttMerke}.` : "Planen flytter ikke merket, men kan likevel gi lavere strømregning."),
+    { color: COLORS.ink });
+  r.y -= 10;
+
+  // EPBD
+  r.overskrift("EUs bygningsdirektiv (EPBD 2024)");
+  r.tekst("Direktivet stiller ikke krav til hver enkelt bolig, og norsk innføring er ikke vedtatt. For boliger setter det mål for gjennomsnittet:", { size: 9 });
+  const idx = MERKER.indexOf(d.merkeNå || "G");
+  const status = idx >= MERKER.indexOf("F") ? ["Trolig prioritert", COLORS.gold]
+    : idx >= MERKER.indexOf("D") ? ["Kan bli berørt på sikt", COLORS.muted] : ["Godt posisjonert", COLORS.green];
+  const epbd = [
+    ["2030", "Snittforbruket i boligmassen ned 16 %"],
+    ["2035", "Snittforbruket ned 20-22 %"],
+    ["Fokus", "Minst 55 % av kuttet i de dårligste byggene (typisk F og G)"],
+    ["Din bolig", `Estimert merke ${d.merkeNå} i dag`, status],
+  ];
+  const eh = epbd.length * 22 + 16;
+  r.plass(eh);
+  boks(r.side, X, r.y - eh, W, eh, { r: 12, color: COLORS.card, borderColor: COLORS.line });
+  epbd.forEach(([år, tekst, st], i) => {
+    const ry = r.y - 22 - i * 22;
+    T(r.side, år, X + 20, ry, f.sansMed, 9, COLORS.accent);
+    T(r.side, tekst, X + 90, ry, f.sans, 9, COLORS.ink);
+    if (st) Thøyre(r.side, st[0], X + W - 20, ry, f.sansMed, 9, st[1]);
+  });
+  r.y -= eh + 12;
+}
+
+const DOKS = {
+  isolering_loft: "Faktura og dokumentasjon på isolasjonstykkelse",
+  isolering_vegger: "Faktura og dokumentasjon på isolasjonstykkelse",
+  varmepumpe_lv: "Faktura fra installatør og produktdatablad",
+  bergvarme: "Faktura fra installatør, boredokumentasjon og produktdatablad",
+  vinduer: "Faktura og dokumentasjon av U-verdi",
+  ytterdører: "Faktura og dokumentasjon av U-verdi",
+  ventilasjon: "Faktura fra installatør og produktdatablad",
+  solceller: "Faktura og tekniske spesifikasjoner",
+};
+
+function tiltakKort(r, t, { visDoks }) {
+  const { f } = r;
+  const X = LAYOUT.marginX, W = LAYOUT.contentWidth;
+  const beskr = wrapText(t.beskrivelse || "", f.sans, 8.5, W - 40).slice(0, 3);
+  const doks = visDoks ? (DOKS[t.id] || "Faktura og tekniske spesifikasjoner") : null;
+  const status = !visDoks ? (t.enova_status_tekst || "Ingen Enova-støtte") : (t.enova_program || null);
+  const h = 108 + beskr.length * 12 + (doks ? 14 : 0);
+  r.plass(h + 10);
+  const top = r.y;
+  boks(r.side, X, top - h, W, h, { r: 12, color: COLORS.card, borderColor: COLORS.line });
+  T(r.side, t.navn || "-", X + 20, top - 26, f.serif, 13, COLORS.ink);
+  if (status) Thøyre(r.side, status, X + W - 20, top - 25, f.sans, 8, visDoks ? COLORS.green : COLORS.muted);
+  let yy = top - 44;
+  beskr.forEach(l => { r.side.drawText(l, { x: X + 20, y: yy, size: 8.5, font: f.sans, color: COLORS.muted }); yy -= 12; });
+  yy -= 8;
+  nøkkeltall(r.side, X + 20, yy, W - 40, [
+    ["Kostnad", `ca. ${fmtKr(t.kostnad_snitt || 0)}`],
+    ["Enova (estimert)", fmtStøtte(t), estStøtte(t) > 0 ? COLORS.green : COLORS.muted],
+    ["Etter støtte", `ca. ${fmtKr(nettoKostnad(t))}`],
+    ["Sparer", `${fmtKr(t.besparelse_kr || 0)}/år`],
+    ["Betaler seg", betalerSeg(t)],
+  ], f, { verdiSize: 9.5 });
+  yy -= 34;
+  r.side.drawLine({ start: { x: X + 20, y: yy + 10 }, end: { x: X + W - 20, y: yy + 10 }, thickness: 0.5, color: COLORS.line });
+  T(r.side, `Vanlig prisspenn: ${tall(t.kostnad_min || 0)} - ${fmtKr(t.kostnad_max || 0)}`, X + 20, yy - 4, f.sans, 8.5, COLORS.muted);
+  if (doks) T(r.side, `Enova krever: ${doks}`, X + 20, yy - 18, f.sans, 8.5, COLORS.muted);
+  r.y -= h + 10;
+}
+
+function tegnEnova(r, d) {
+  const enova = d.steg.filter(t => t.kategori === "enova_kvalifisert");
+  const egen = d.steg.filter(t => t.kategori !== "enova_kvalifisert");
+
+  if (enova.length) {
+    r.nySide("Enova-støtte",
+      `${enova.length} ${enova.length === 1 ? "tiltak gir" : "tiltak gir"} ca. ${fmtKr(d.totStøtte)} i støtte`,
+      "Enova dekker inntil 25 % av kostnaden, med en makssats per tiltak og maks 100 000 kr per bolig (2025-2028). Tallene er estimater.");
+    enova.forEach(t => tiltakKort(r, t, { visDoks: true }));
+  }
+
+  if (egen.length) {
+    if (enova.length && r.y > 330) {
+      r.y -= 10;
+      r.overskrift("Tiltak uten Enova-støtte");
+      r.tekst("Disse betaler du selv, men de lønner seg likevel. Luft/luft-varmepumpe har ikke Enova-støtte etter august 2025.", { size: 9 });
+      r.y -= 6;
+    } else {
+      r.nySide("Uten støtte", "Tiltak uten Enova-støtte",
+        "Disse betaler du selv, men de lønner seg likevel. Luft/luft-varmepumpe har ikke Enova-støtte etter august 2025.");
+    }
+    egen.forEach(t => tiltakKort(r, t, { visDoks: false }));
+  }
+}
+
+function tegnSøknad(r, d, res) {
+  const { f } = r;
+  const X = LAYOUT.marginX, W = LAYOUT.contentWidth;
+  const enova = d.steg.filter(t => t.kategori === "enova_kvalifisert");
+  if (!enova.length) return;
+
+  r.nySide("Søk Enova", "Slik søker du Enova-støtte", "Søk før du bestiller arbeidet. Søker du etterpå, får du ingen støtte.");
+
+  // Samme fire steg som på nettsiden (KunnskapsHub)
+  const steg = [
+    ["Sjekk at du kvalifiserer", "Tiltaket må gjelde boligen du bor i (ikke fritidsbolig). Vinduer, dører og isolering krever byggesøknad før 1. juli 1997."],
+    ["Hent pristilbud", "Få et skriftlig tilbud fra installatør eller håndverker, slik at du vet hva tiltaket koster."],
+    ["Søk før arbeidet starter", "Søk på enova.no. Fakturaene må være datert etter at du har fått svar, og tilsagnet gjelder i seks måneder."],
+    ["Gjør tiltaket og send sluttrapport", "Last opp fakturaene i Enovas portal. Støtten regnes ut fra de faktiske kostnadene og betales ut etterpå."],
+  ];
+  steg.forEach(([tittel, tekst], i) => {
+    const h = 20 + høydeAvsnitt(tekst, f.sans, 9, W - 40);
+    r.plass(h + 8);
+    sirkel(r.side, X + 10, r.y - 2, 10, COLORS.accent);
+    const n = String(i + 1);
+    T(r.side, n, X + 10 - f.sansMed.widthOfTextAtSize(n, 9) / 2, r.y - 5, f.sansMed, 9, COLORS.white);
+    T(r.side, tittel, X + 32, r.y - 5, f.sansMed, 10.5, COLORS.ink);
+    avsnitt(r.side, tekst, X + 32, r.y - 21, W - 40, f.sans, 9, COLORS.muted);
+    r.y -= h + 12;
+  });
+  r.y -= 6;
+
+  // Søknadstekst
+  r.overskrift("Tekst du kan bruke i søknaden");
+  const grunnlag = res.oppvarmingKwh ?? res.totalKwh ?? 0;
+  const enovaKwh = enova.reduce((s, t) => s + Math.round(grunnlag * (t.kWh_pct || 0)), 0);
+  const enovaBes = enova.reduce((s, t) => s + (t.besparelse_kr || 0), 0);
+  const sok = `Jeg søker om støtte til energitiltak i boligen min. Boligen er bygget i perioden ${d.bygLabel} og har i dag estimert energimerke ${d.merkeNå}. ` +
+    `Tiltakene jeg planlegger er: ${enova.map(t => t.navn).join(", ")}. Forventet energibesparelse er ca. ${tall(enovaKwh)} kWh per år, ` +
+    `tilsvarende ca. ${fmtKr(enovaBes)} i lavere energikostnader per år.`;
+  const innW = W - 40;
+  const h = høydeAvsnitt(sok, f.sans, 9.5, innW) + 28;
+  r.plass(h);
+  boks(r.side, X, r.y - h, W, h, { r: 12, color: COLORS.card, borderColor: COLORS.line });
+  avsnitt(r.side, sok, X + 20, r.y - 20, innW, f.sans, 9.5, COLORS.ink);
+  r.y -= h + 8;
+  r.tekst("Les over teksten og tilpass den før du sender. Tallene er estimater fra BoligEffekt.", { size: 8.5 });
+}
+
+function tegnAvslutning(r, d, res) {
+  const { f } = r;
+  r.nySide("Før du går videre", "Finansiering og forutsetninger");
+
+  r.overskrift("Finansiering");
+  const finans = [
+    ["Grønt boliglån", "Flere banker gir lavere rente på boliglån når boligen har godt energimerke, ofte A eller B. Vilkårene varierer, så spør banken din."],
+    ["Husbanken", "Husbanken har lån til oppgradering når du gjør boligen både mer energieffektiv og lettere å bo i. Det krever en energivurdering først, og du må søke før arbeidet starter. Se husbanken.no."],
+    ["Kombiner tiltak", "Bestill flere tiltak hos samme håndverker. Da sparer du rigg og kan få bedre totalpris."],
+  ];
+  finans.forEach(([tittel, tekst]) => r.merknad(tekst, { tone: "nøytral", tittel }));
+  r.y -= 6;
+
+  if (d.sluttMerke && d.sluttMerke !== d.merkeNå) {
+    r.overskrift("Verdi ved salg");
+    r.tekst(`Med planen kan boligen gå fra ${d.merkeNå} til ${d.sluttMerke}. Kjøpere ser positivt på lave strømkostnader og lite behov for oppgradering, men effekten på prisen varierer med marked og område.`, { color: COLORS.ink });
+    r.y -= 10;
+  }
+
+  r.overskrift("Antakelser bak tallene");
+  [
+    `Energipris: vektet ut fra oppvarmingen du oppga${res.oppvData?.label ? ` (${res.oppvData.label})` : ""}.`,
+    `Klimasone: ${d.klimaLabel}.`,
+    `U-verdier: typiske for byggeår ${d.bygLabel}, ikke målt.`,
+    "Enova-satser: gjeldende fra august 2025. De kan endres, så sjekk enova.no før du søker.",
+    "Besparelsen gjelder oppvarmingen. Strøm til lys, utstyr og varmtvann er regnet som uendret.",
+  ].forEach(a => r.tekst(`- ${a}`, { size: 9, color: COLORS.ink }));
+  r.y -= 10;
+
+  r.merknad("Tallene er estimater, ikke målinger. Faktisk besparelse avhenger av utførelsen, vanene i huset og strømprisen. En energirådgiver kan måle U-verdier og lufttetthet og utstede offisielt energimerke. Denne rapporten er steget før det.",
+    { tone: "gull", tittel: "Dette er ikke et offisielt energimerke" });
 }
 
 // ─────────────────────────────────────────────────────────────
-// HOVED-FUNKSJON
+// HOVEDFUNKSJON
 // ─────────────────────────────────────────────────────────────
+let fontCache = null;
+function lesFonter() {
+  if (fontCache) return fontCache;
+  const dir = path.join(__dirname, "assets", "fonts");
+  fontCache = {
+    serif: fs.readFileSync(path.join(dir, "Fraunces-Medium.ttf")),
+    sans: fs.readFileSync(path.join(dir, "DMSans-Regular.ttf")),
+    sansMed: fs.readFileSync(path.join(dir, "DMSans-Medium.ttf")),
+  };
+  try { fontCache.logo = fs.readFileSync(path.join(__dirname, "assets", "logo-hus.png")); } catch (_) { fontCache.logo = null; }
+  return fontCache;
+}
 
 async function lagPDF(data, pakke) {
   console.log("[PDF] Starter generering, pakke:", pakke);
+  const res = data?.resultat || {};
+  const { tiltak: rensede, alternativer, valgtVarmepumpe } = rensTiltak(res.tiltak || []);
+  const steg = planSteg(res, rensede);
 
-  const { merke, kwhPerM2, totalKwh, strømkostnad, bygData, klima, bolig,
-          oppvData, primærPerM2, tiltak, merkePotensial, areal } = data.resultat;
+  const merkeNå = res.merke?.merke || karakterFor(res.kwhPerM2 || 0, res.areal);
+  const sluttMerke = steg.length ? steg[steg.length - 1].merkeEtter : (res.merkePotensial?.merke || merkeNå);
+  const totInv = rensede.reduce((s, t) => s + (t.kostnad_snitt || 0), 0);
+  const totStøtte = Math.min(rensede.reduce((s, t) => s + estStøtte(t), 0), ENOVA_MAKS_PER_BOLIG);
+  const totBes = rensede.reduce((s, t) => s + (t.besparelse_kr || 0), 0);
 
-  // Splitt tiltak på kategori
-  const enovaTiltak     = (tiltak || []).filter(t => t.kategori === "enova_kvalifisert");
-  const egenfinTiltak   = (tiltak || []).filter(t => t.kategori === "egenfinansiert");
-
-  // Totaler — estimert støtte per tiltak, maks 100 000 kr per bolig (Enova 2025–2028)
-  const totInv          = (tiltak || []).reduce((s, t) => s + (t.kostnad_snitt || 0), 0);
-  const totEnovaStøtte  = Math.min(enovaTiltak.reduce((s, t) => s + estStøtte(t), 0), ENOVA_MAKS_PER_BOLIG);
-  const totBes          = (tiltak || []).reduce((s, t) => s + (t.besparelse_kr || 0), 0);
-  const totBes20        = totBes * 20;
-  // CO2: estimert basert på nordisk strømmiks 17 g CO2/kWh + fossil andel
-  // kWh_pct er andel av OPPVARMINGSbehovet – bruk oppvarmingKwh når den finnes
-  const grunnlagKwh     = data.resultat.oppvarmingKwh ?? totalKwh;
-  const kwhSpart        = (tiltak || []).reduce((s, t) => s + Math.round(grunnlagKwh * (t.kWh_pct || 0)), 0);
-  const totCO2KgÅr      = Math.round(kwhSpart * 0.017);
-
-  const pdfDoc     = await PDFDocument.create();
-  const fontBold   = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-  const fontNormal = await pdfDoc.embedFont(StandardFonts.Helvetica);
-
-  const totSider = pakke === "oppgraderingsplan" ? 10 : 1;
-
-  // ═══════════════════════════════════════════════════════════
-  // FORSIDE (cover) — ren, ingen tunge elementer, ingen emoji
-  // ═══════════════════════════════════════════════════════════
-  tegnForside(pdfDoc, data, fontNormal, fontBold);
-
-  // ═══════════════════════════════════════════════════════════
-  // SIDE 1 — SAMMENDRAG
-  // ═══════════════════════════════════════════════════════════
-  const side1 = pdfDoc.addPage([LAYOUT.pageWidth, LAYOUT.pageHeight]);
-  sideHeader(side1, pakke === "oppgraderingsplan" ? "Oppgraderingsplan" : "Energirapport", 1, totSider, fontNormal, fontBold);
-
-  const dato = new Date().toLocaleDateString("nb-NO", { day: "2-digit", month: "long", year: "numeric" });
-  side1.drawText(safePDF(dato), {
-    x: LAYOUT.pageWidth - 140, y: LAYOUT.pageHeight - 44,
-    size: 9, font: fontNormal, color: rgb(0.6, 0.72, 0.85),
-  });
-
-  let y = LAYOUT.pageHeight - 100;
-
-  // Bolig-info
-  side1.drawText(safePDF("Boligdata"), { x: 40, y, size: 8, font: fontBold, color: COLORS.textMuted });
-  y -= 14;
-  const boligInfo = [
-    ["Byggeår:",        bygData?.label || "-"],
-    ["Klimasone:",      klima?.label?.split("(")[0]?.trim() || "-"],
-    ["Boligtype:",      bolig?.label || "-"],
-    ["Oppvarmet areal:", areal ? `${areal} m²` : "-"],
-  ];
-  boligInfo.forEach(([k, v]) => {
-    side1.drawText(safePDF(k), { x: 40, y, size: 9, font: fontNormal, color: COLORS.textSecondary });
-    side1.drawText(safePDF(v), { x: 130, y, size: 9, font: fontBold, color: COLORS.textPrimary });
-    y -= 14;
-  });
-  y -= 16;
-
-  // Energimerke-skala (dagens → fremtidig)
-  seksjonHeader(side1, "Estimert energimerke", 40, y, fontBold);
-  y -= 44;  // ekstra rom for "Etter tiltak"-label over skalaen
-  drawEnergimerkeSkala(
-    side1, 40, y, LAYOUT.contentWidth,
-    merke?.merke, merkePotensial?.merke,
-    fontBold,
-  );
-  y -= ENERGIMERKE_SKALA_HØYDE + 38;  // skala + plass til "I dag"-label under
-
-  // Tre nøkkeltall
-  seksjonHeader(side1, "Potensial", 40, y, fontBold);
-  y -= 18;
-  const kpiW = LAYOUT.contentWidth / 3 - 8;
-  const kpis = [
-    { lbl: "Mulig årlig besparelse",  val: fmtKrÅr(totBes),                farge: COLORS.enova },
-    { lbl: "CO2-reduksjon (estimert)", val: `${totCO2KgÅr.toLocaleString("no")} kg/år`, farge: COLORS.primary },
-    { lbl: "Potensial over 20 år",     val: fmtKr(totBes20),                farge: COLORS.accent },
-  ];
-  kpis.forEach((k, i) => {
-    const bx = 40 + (kpiW + 12) * i;
-    side1.drawRectangle({ x: bx, y: y - 60, width: kpiW, height: 64, color: COLORS.card, borderRadius: 6 });
-    side1.drawRectangle({ x: bx, y: y - 60, width: kpiW, height: 3, color: k.farge, borderRadius: 2 });
-    side1.drawText(safePDF(k.lbl), { x: bx + 8, y: y - 18, size: 7.5, font: fontNormal, color: COLORS.textMuted });
-    side1.drawText(safePDF(k.val), { x: bx + 8, y: y - 40, size: 13, font: fontBold, color: k.farge });
-  });
-  y -= 80;
-
-  // Sammendragslinje
-  side1.drawRectangle({ x: 40, y: y - 36, width: LAYOUT.contentWidth, height: 40, color: COLORS.enovaLight, borderRadius: 4 });
-  side1.drawRectangle({ x: 40, y: y - 36, width: 3, height: 40, color: COLORS.enova });
-  side1.drawText(safePDF(
-    `Du har ${enovaTiltak.length} tiltak som kvalifiserer for Enova-støtte og ${egenfinTiltak.length} lønnsomme egenfinansierte tiltak.`
-  ), { x: 52, y: y - 16, size: 9.5, font: fontBold, color: COLORS.primary });
-  side1.drawText(safePDF(
-    `Estimert Enova-støtte: ca. ${fmtKr(totEnovaStøtte)} (maks 100 000 kr per bolig).`
-  ), { x: 52, y: y - 28, size: 8.5, font: fontNormal, color: COLORS.textSecondary });
-  y -= 56;
-
-  // Disclaimer på forsiden
-  side1.drawText(safePDF("Dette er et estimat basert på byggeår, areal og oppvarmingstype - ikke et offisielt energimerke."), {
-    x: 40, y: 60, size: 7, font: fontNormal, color: COLORS.textMuted,
-  });
-
-  footer(side1, fontNormal, fontBold);
-
-  // Tidlig retur for små pakker
-  if (pakke !== "oppgraderingsplan") {
-    const bytes = await pdfDoc.save();
-    console.log(`[PDF] Ferdig - ${pdfDoc.getPageCount()} side(r), ${bytes.length} bytes`);
-    return bytes;
-  }
-
-  // ═══════════════════════════════════════════════════════════
-  // SIDE 2 — BOLIGENS NÅTILSTAND
-  // ═══════════════════════════════════════════════════════════
-  const side2 = pdfDoc.addPage([LAYOUT.pageWidth, LAYOUT.pageHeight]);
-  sideHeader(side2, "Boligens nåtilstand", 2, totSider, fontNormal, fontBold);
-
-  let y2 = LAYOUT.pageHeight - 100;
-
-  seksjonHeader(side2, "Estimerte U-verdier (basert på byggeår)", 40, y2, fontBold);
-  y2 -= 18;
-  side2.drawText(safePDF(
-    "U-verdiene er typiske for boliger fra perioden " + (bygData?.label || "") + ". Lav U-verdi = bedre isolasjon."
-  ), { x: 40, y: y2, size: 8.5, font: fontNormal, color: COLORS.textSecondary });
-  y2 -= 22;
-
-  const uVerdier = [
-    ["Yttervegger",   bygData?.u_vegg],
-    ["Tak / loft",    bygData?.u_tak],
-    ["Gulv mot grunn", bygData?.u_gulv],
-    ["Vinduer",       bygData?.u_vindu],
-    ["Lufttetthet (n50)", bygData?.lufttetthet],
-  ];
-  uVerdier.forEach(([k, v], i) => {
-    const rowY = y2 - i * 18;
-    side2.drawRectangle({ x: 40, y: rowY - 4, width: LAYOUT.contentWidth, height: 16, color: i % 2 === 0 ? COLORS.background : COLORS.card });
-    side2.drawText(safePDF(k), { x: 50, y: rowY, size: 9, font: fontNormal, color: COLORS.textSecondary });
-    side2.drawText(safePDF(v != null ? `${v} W/m²K` : "-"), {
-      x: 360, y: rowY, size: 9, font: fontBold, color: COLORS.textPrimary,
-    });
-  });
-  y2 -= uVerdier.length * 18 + 10;
-
-  // Varmetapsfordeling
-  seksjonHeader(side2, "Hvor varmen forsvinner", 40, y2, fontBold);
-  y2 -= 24;
-  // Estimert fordeling basert på typiske U-verdi-vekter
-  const segments = [
-    { label: "Yttervegger",  pct: 28, color: COLORS.primary },
-    { label: "Tak/loft",     pct: 20, color: COLORS.accent },
-    { label: "Vinduer/dører",pct: 22, color: COLORS.gradeF },
-    { label: "Gulv",         pct: 12, color: COLORS.egenfin },
-    { label: "Luftlekkasje", pct: 18, color: COLORS.gradeE },
-  ];
-  drawVarmetapsfordeling(side2, 40, y2, LAYOUT.contentWidth, segments, fontNormal, fontBold);
-  y2 -= 58;
-
-  // Sammenligning
-  seksjonHeader(side2, "Hva betyr karakteren din?", 40, y2, fontBold);
-  y2 -= 18;
-  const sammenlignTekst = `Boligen din har estimert merke ${merke?.merke || "-"} (${kwhPerM2 ?? "-"} kWh/m2 per år). Med de anbefalte tiltakene kan den nå estimert merke ${merkePotensial?.merke || merke?.merke || "-"}.`;
-  wrapText(sammenlignTekst, fontNormal, 9, LAYOUT.contentWidth - 20).slice(0, 4).forEach((l, i) => {
-    side2.drawText(safePDF(l), { x: 40, y: y2 - i * 14, size: 9, font: fontNormal, color: COLORS.textPrimary });
-  });
-  y2 -= 60;
-
-  // EPBD (2024/1275) for BOLIGER: nasjonale bestandsmål, ikke individuelle
-  // merkekrav. Samme fremstilling som EpbdStatus i frontend.
-  seksjonHeader(side2, "EU-direktivet (EPBD 2024) - hva betyr det for boliger?", 40, y2, fontBold);
-  y2 -= 18;
-  side2.drawText(safePDF("Direktivet stiller ikke krav til hver enkelt bolig. Norsk innføring er ikke vedtatt."), {
-    x: 40, y: y2, size: 8, font: fontNormal, color: COLORS.textMuted,
-  });
-  y2 -= 18;
-
-  const epbdMerker = ["A","B","C","D","E","F","G"];
-  const idxDagens  = epbdMerker.indexOf(merke?.merke || "G");
-  const idxNytt    = epbdMerker.indexOf(merkePotensial?.merke || merke?.merke || "G");
-  const utsatt     = idxDagens >= epbdMerker.indexOf("F");
-  const middels    = !utsatt && idxDagens >= epbdMerker.indexOf("D");
-  const status     = utsatt
-    ? { tekst: "Trolig prioritert", farge: COLORS.accent }
-    : middels
-    ? { tekst: "Kan bli berørt på sikt", farge: COLORS.textSecondary }
-    : { tekst: "Godt posisjonert", farge: COLORS.enova };
-
-  const epbdRader = [
-    { år: "2030", lbl: "Snittforbruket i boligmassen ned 16 %",           status: "",           farge: COLORS.textSecondary },
-    { år: "2035", lbl: "Snittforbruket ned 20-22 %",                      status: "",           farge: COLORS.textSecondary },
-    { år: "Fokus", lbl: "Minst 55 % av kuttet i de dårligste byggene (typisk F/G)", status: "", farge: COLORS.textSecondary },
-    { år: "Din bolig", lbl: `Estimert merke ${merke?.merke || "-"} i dag`, status: status.tekst, farge: status.farge },
-  ];
-
-  epbdRader.forEach((r, i) => {
-    const rowY = y2 - i * 22;
-    side2.drawRectangle({
-      x: 40, y: rowY - 6, width: LAYOUT.contentWidth, height: 20,
-      color: i % 2 === 0 ? COLORS.background : COLORS.card,
-    });
-    side2.drawText(safePDF(r.år), { x: 50, y: rowY, size: 9, font: fontBold, color: COLORS.primary });
-    side2.drawText(safePDF(r.lbl), { x: 110, y: rowY, size: 8.5, font: fontNormal, color: COLORS.textSecondary });
-    if (r.status) side2.drawText(safePDF(r.status), { x: 420, y: rowY, size: 9, font: fontBold, color: r.farge });
-  });
-  y2 -= epbdRader.length * 22 + 6;
-
-  // Etter-tiltak-konklusjon
-  if (idxNytt < idxDagens) {
-    const konklusjon = !utsatt
-      ? `Med anbefalte tiltak (estimert merke ${merkePotensial?.merke}) står boligen sterkere hvis kravene til boliger skjerpes.`
-      : idxNytt <= epbdMerker.indexOf("E")
-        ? `Med anbefalte tiltak (estimert merke ${merkePotensial?.merke}) flyttes boligen ut av gruppen som mest sannsynlig prioriteres.`
-        : `Med anbefalte tiltak (estimert merke ${merkePotensial?.merke}) går boligen i riktig retning, men er fortsatt i den mest utsatte gruppen.`;
-    side2.drawRectangle({
-      x: 40, y: y2 - 22, width: LAYOUT.contentWidth, height: 22,
-      color: COLORS.enovaLight,
-    });
-    side2.drawRectangle({ x: 40, y: y2 - 22, width: 3, height: 22, color: COLORS.enova });
-    wrapText(konklusjon, fontNormal, 8.5, LAYOUT.contentWidth - 20).slice(0, 2).forEach((l, li) => {
-      side2.drawText(safePDF(l), { x: 50, y: y2 - 8 - li * 11, size: 8.5, font: fontBold, color: COLORS.primary });
-    });
-  }
-
-  footer(side2, fontNormal, fontBold);
-
-  // ═══════════════════════════════════════════════════════════
-  // SIDE 3 — ANBEFALT REKKEFØLGE / TIDSLINJE
-  // ═══════════════════════════════════════════════════════════
-  const side3 = pdfDoc.addPage([LAYOUT.pageWidth, LAYOUT.pageHeight]);
-  sideHeader(side3, "Anbefalt rekkefølge - 10-årsplan", 3, totSider, fontNormal, fontBold);
-
-  let y3 = LAYOUT.pageHeight - 100;
-
-  seksjonHeader(side3, "Riktig sekvens for tiltakene", 40, y3, fontBold);
-  y3 -= 18;
-  side3.drawText(safePDF("Klimaskjerm før varmesystem. Tett bygningskroppen, så dimensjoner varmen riktig."), {
-    x: 40, y: y3, size: 9, font: fontNormal, color: COLORS.textSecondary,
-  });
-  y3 -= 22;
-
-  // Sorter tiltak i logiske faser (klimaskjerm → varme → komfort/produksjon)
-  const klimaskjerm = ["tetting","isolering_loft","isolering_vegger","vinduer","ytterdører"];
-  const varme       = ["varmepumpe_lv","bergvarme","varmepumpe_ll","ventilasjon"];
-  const annet       = ["solceller","smart_styring"];
-
-  function fase(tIds) {
-    return (tiltak || []).filter(t => tIds.includes(t.id));
-  }
-  const fase1 = fase(klimaskjerm);
-  const fase2 = fase(varme);
-  const fase3 = fase(annet);
-
-  const tidslinjeTiltak = [
-    ...fase1.map((t, i) => ({ navn: t.navn, startÅr: 0 + i * 0.6, varighet: 0.5, kategori: t.kategori })),
-    ...fase2.map((t, i) => ({ navn: t.navn, startÅr: 3 + i * 0.7, varighet: 0.6, kategori: t.kategori })),
-    ...fase3.map((t, i) => ({ navn: t.navn, startÅr: 5 + i * 0.7, varighet: 0.6, kategori: t.kategori })),
-  ];
-  drawTidslinje(side3, 40, y3, LAYOUT.contentWidth, tidslinjeTiltak, fontNormal, fontBold);
-  y3 -= TIDSLINJE_HØYDE + 16;
-
-  // Forklaring per fase
-  const fasebeskrivelser = [
-    { tittel: "Fase 1 - År 0-3: Klimaskjerm",  tekst: "Reduser varmetap først. Tetting, isolering og vinduer. Slik unngår du å overdimensjonere varmesystemet.", farge: COLORS.enova },
-    { tittel: "Fase 2 - År 3-5: Varmesystem",  tekst: "Med tett klimaskjerm kan du dimensjonere varmepumpe eller andre varmekilder riktig.", farge: COLORS.primary },
-    { tittel: "Fase 3 - År 5-10: Komfort/produksjon", tekst: "Solceller, smart styring og finjustering. Bygger på den oppgraderte klimaskjermen.", farge: COLORS.accent },
-  ];
-  fasebeskrivelser.forEach((f, i) => {
-    const bxY = y3 - i * 50;
-    side3.drawRectangle({ x: 40, y: bxY - 38, width: LAYOUT.contentWidth, height: 42, color: COLORS.background, borderRadius: 4 });
-    side3.drawRectangle({ x: 40, y: bxY - 38, width: 3, height: 42, color: f.farge });
-    side3.drawText(safePDF(f.tittel), { x: 52, y: bxY - 12, size: 9.5, font: fontBold, color: COLORS.primary });
-    wrapText(f.tekst, fontNormal, 8.5, LAYOUT.contentWidth - 30).slice(0, 2).forEach((l, li) => {
-      side3.drawText(safePDF(l), { x: 52, y: bxY - 26 - li * 11, size: 8.5, font: fontNormal, color: COLORS.textSecondary });
-    });
-  });
-
-  footer(side3, fontNormal, fontBold);
-
-  // ═══════════════════════════════════════════════════════════
-  // SIDE 4 — ENOVA-KVALIFISERTE TILTAK (OVERSIKT)
-  // ═══════════════════════════════════════════════════════════
-  const side4 = pdfDoc.addPage([LAYOUT.pageWidth, LAYOUT.pageHeight]);
-  sideHeader(side4, "Enova-kvalifiserte tiltak", 4, totSider, fontNormal, fontBold);
-
-  let y4 = LAYOUT.pageHeight - 100;
-  seksjonHeader(side4, `${enovaTiltak.length} tiltak gir Enova-støtte`, 40, y4, fontBold);
-  y4 -= 18;
-  side4.drawText(safePDF("Tabellen viser estimerte tall. Søk Enova-støtte FØR du bestiller installatør."), {
-    x: 40, y: y4, size: 8.5, font: fontNormal, color: COLORS.textSecondary,
-  });
-  y4 -= 22;
-
-  // Tabellheader
-  const colsX = [50, 220, 290, 360, 425, 500];
-  const colsHeader = ["Tiltak", "Kostnad", "Enova", "Netto", "Spar/år", "Payback"];
-  side4.drawRectangle({ x: 40, y: y4 - 4, width: LAYOUT.contentWidth, height: 18, color: COLORS.primary });
-  colsHeader.forEach((h, i) => {
-    side4.drawText(safePDF(h), { x: colsX[i], y: y4 + 1, size: 8, font: fontBold, color: COLORS.card });
-  });
-  y4 -= 22;
-
-  enovaTiltak.forEach((t, i) => {
-    const rowY = y4 - i * 22;
-    if (rowY < 80) return;
-    side4.drawRectangle({ x: 40, y: rowY - 4, width: LAYOUT.contentWidth, height: 20, color: i % 2 === 0 ? COLORS.background : COLORS.card });
-    const netto = (t.kostnad_snitt || 0) - estStøtte(t);
-    const tb    = t.tilbakebetaling <= 30 ? `${t.tilbakebetaling} år` : ">30 år";
-    const cells = [
-      t.navn?.slice(0, 28) || "-",
-      `${Math.round((t.kostnad_snitt||0)/1000)}k kr`,
-      estStøtte(t) > 0 ? `ca. ${Math.round(estStøtte(t)/1000)}k kr` : "Ingen",
-      `${Math.round(netto/1000)}k kr`,
-      `${(t.besparelse_kr||0).toLocaleString("no")} kr`,
-      tb,
-    ];
-    cells.forEach((c, ci) => {
-      side4.drawText(safePDF(c), {
-        x: colsX[ci], y: rowY,
-        size: 8, font: ci === 0 ? fontBold : fontNormal,
-        color: ci === 2 ? COLORS.enova : COLORS.textPrimary,
-      });
-    });
-  });
-  y4 -= enovaTiltak.length * 22 + 14;
-
-  // Total
-  if (y4 > 80) {
-    side4.drawRectangle({ x: 40, y: y4 - 18, width: LAYOUT.contentWidth, height: 22, color: COLORS.enovaLight, borderRadius: 3 });
-    side4.drawText(safePDF("Estimert Enova-støtte totalt:"), {
-      x: 50, y: y4 - 12, size: 10, font: fontBold, color: COLORS.primary,
-    });
-    side4.drawText(safePDF(fmtKr(totEnovaStøtte)), {
-      x: 425, y: y4 - 12, size: 11, font: fontBold, color: COLORS.enova,
-    });
-  }
-
-  footer(side4, fontNormal, fontBold);
-
-  // ═══════════════════════════════════════════════════════════
-  // SIDE 5-6 — DETALJERT TILTAKSANALYSE (TOPP 4 ENOVA-TILTAK)
-  // ═══════════════════════════════════════════════════════════
-  const detaljerteTiltak = enovaTiltak.slice(0, 4);
-  const tiltakPerSide = 2;
-  const detaljSider = Math.ceil(detaljerteTiltak.length / tiltakPerSide);
-
-  for (let pIdx = 0; pIdx < detaljSider; pIdx++) {
-    const sd = pdfDoc.addPage([LAYOUT.pageWidth, LAYOUT.pageHeight]);
-    sideHeader(sd, "Detaljert tiltaksanalyse", 5 + pIdx, totSider, fontNormal, fontBold);
-
-    let yd = LAYOUT.pageHeight - 100;
-    const tiltakHere = detaljerteTiltak.slice(pIdx * tiltakPerSide, (pIdx + 1) * tiltakPerSide);
-
-    tiltakHere.forEach((t) => {
-      // Tittel-blokk
-      seksjonHeader(sd, t.navn || "-", 40, yd, fontBold);
-      yd -= 22;
-
-      // Beskrivelse
-      wrapText(t.beskrivelse || "", fontNormal, 9, LAYOUT.contentWidth - 20).slice(0, 4).forEach((l, li) => {
-        sd.drawText(safePDF(l), { x: 40, y: yd - li * 12, size: 9, font: fontNormal, color: COLORS.textPrimary });
-      });
-      yd -= 56;
-
-      // Tall-rad
-      const netto = (t.kostnad_snitt || 0) - estStøtte(t);
-      const fakta = [
-        ["Kostnad",     `${fmtKr(t.kostnad_min || 0)} - ${fmtKr(t.kostnad_max || 0)}`],
-        ["Enova-støtte (estimert)", fmtStøtte(t)],
-        ["Netto kostnad", fmtKr(netto)],
-        ["Årlig besparelse", fmtKrÅr(t.besparelse_kr || 0)],
-        ["Tilbakebetaling", t.tilbakebetaling <= 30 ? `${t.tilbakebetaling} år` : "Lang sikt"],
-      ];
-      fakta.forEach(([k, v], fi) => {
-        const fy = yd - fi * 14;
-        sd.drawText(safePDF(k), { x: 50, y: fy, size: 8.5, font: fontNormal, color: COLORS.textSecondary });
-        sd.drawText(safePDF(v), { x: 220, y: fy, size: 8.5, font: fontBold, color: COLORS.textPrimary });
-      });
-
-      // Liten payback-graf til høyre
-      drawPaybackGraf(sd, 380, yd - 60, 165, 60, t.kostnad_snitt || 0, t.besparelse_kr || 0, fontNormal, fontBold);
-
-      yd -= 96;
-
-      // Enova-program-referanse
-      if (t.enova_program) {
-        sd.drawRectangle({ x: 40, y: yd - 22, width: LAYOUT.contentWidth, height: 26, color: COLORS.enovaLight, borderRadius: 3 });
-        sd.drawText(safePDF("Enova-program:"), {
-          x: 52, y: yd - 14, size: 8, font: fontBold, color: COLORS.primary,
-        });
-        sd.drawText(safePDF(t.enova_program), {
-          x: 130, y: yd - 14, size: 8, font: fontNormal, color: COLORS.textPrimary,
-        });
-      }
-      yd -= 44;
-    });
-
-    footer(sd, fontNormal, fontBold);
-  }
-
-  // ═══════════════════════════════════════════════════════════
-  // SIDE 7 — EGENFINANSIERTE LØNNSOMME TILTAK
-  // ═══════════════════════════════════════════════════════════
-  const side7 = pdfDoc.addPage([LAYOUT.pageWidth, LAYOUT.pageHeight]);
-  sideHeader(side7, "Lønnsomme tiltak uten Enova-støtte", 7, totSider, fontNormal, fontBold);
-
-  let y7 = LAYOUT.pageHeight - 100;
-  seksjonHeader(side7, "Egenfinansierte tiltak", 40, y7, fontBold);
-  y7 -= 18;
-  side7.drawText(safePDF("Disse tiltakene gir kort tilbakebetalingstid, men kvalifiserer ikke for Enova-støtte."), {
-    x: 40, y: y7, size: 9, font: fontNormal, color: COLORS.textSecondary,
-  });
-  y7 -= 14;
-  side7.drawText(safePDF("Luft/luft-varmepumpe ble fjernet fra Enova-ordningen i august 2025."), {
-    x: 40, y: y7, size: 8.5, font: fontNormal, color: COLORS.textSecondary,
-  });
-  y7 -= 22;
-
-  if (egenfinTiltak.length === 0) {
-    side7.drawText(safePDF("Ingen aktuelle egenfinansierte tiltak for denne boligen."), {
-      x: 40, y: y7, size: 9, font: fontNormal, color: COLORS.textMuted,
-    });
-  } else {
-    egenfinTiltak.forEach((t, i) => {
-      const ry = y7 - i * 92;
-      if (ry < 80) return;
-      side7.drawRectangle({ x: 40, y: ry - 80, width: LAYOUT.contentWidth, height: 84, color: COLORS.egenfinLight, borderRadius: 4 });
-      side7.drawRectangle({ x: 40, y: ry - 80, width: 3, height: 84, color: COLORS.egenfin });
-      side7.drawText(safePDF(t.navn || "-"), {
-        x: 52, y: ry - 12, size: 11, font: fontBold, color: COLORS.primary,
-      });
-      // Status-tag
-      if (t.enova_status_tekst) {
-        side7.drawText(safePDF(t.enova_status_tekst), {
-          x: 52, y: ry - 24, size: 7.5, font: fontBold, color: COLORS.egenfin,
-        });
-      }
-      // Beskrivelse
-      wrapText(t.beskrivelse || "", fontNormal, 8.5, LAYOUT.contentWidth - 30).slice(0, 2).forEach((l, li) => {
-        side7.drawText(safePDF(l), { x: 52, y: ry - 38 - li * 11, size: 8.5, font: fontNormal, color: COLORS.textSecondary });
-      });
-      // Tall
-      const tb = t.tilbakebetaling <= 30 ? `${t.tilbakebetaling} år` : "Lang sikt";
-      side7.drawText(safePDF(`Kostnad: ${fmtKr(t.kostnad_min || 0)} - ${fmtKr(t.kostnad_max || 0)}`), {
-        x: 52, y: ry - 64, size: 8, font: fontBold, color: COLORS.textPrimary,
-      });
-      side7.drawText(safePDF(`Sparer: ${fmtKrÅr(t.besparelse_kr || 0)}  -  Payback: ${tb}`), {
-        x: 52, y: ry - 76, size: 8, font: fontNormal, color: COLORS.textPrimary,
-      });
-    });
-  }
-
-  footer(side7, fontNormal, fontBold);
-
-  // ═══════════════════════════════════════════════════════════
-  // SIDE 8 — ENOVA-SØKNADSPAKKE (KUN Enova-kvalifiserte)
-  // ═══════════════════════════════════════════════════════════
-  const side8 = pdfDoc.addPage([LAYOUT.pageWidth, LAYOUT.pageHeight]);
-  sideHeader(side8, "Enova-søknadspakke", 8, totSider, fontNormal, fontBold);
-
-  let y8 = LAYOUT.pageHeight - 100;
-  seksjonHeader(side8, "Slik søker du Enova-støtte", 40, y8, fontBold);
-  y8 -= 16;
-  side8.drawText(safePDF("Søk Enova-støtte FØR du bestiller installatør. Søknaden må være godkjent på forhånd."), {
-    x: 40, y: y8, size: 8.5, font: fontBold, color: COLORS.accent,
-  });
-  y8 -= 20;
-
-  // Søknadssteg
-  const steg = [
-    ["1", "Logg inn på enova.no/privat med BankID"],
-    ["2", "Velg riktig støtteordning per tiltak (se tabellen under)"],
-    ["3", "Last opp tilbud fra godkjent installatør"],
-    ["4", "Vent på godkjenning (typisk 1-2 uker)"],
-    ["5", "Gjennomfør tiltaket og last opp faktura + dokumentasjon"],
-  ];
-  steg.forEach(([n, t], i) => {
-    const sy = y8 - i * 18;
-    side8.drawRectangle({ x: 40, y: sy - 4, width: 18, height: 18, color: COLORS.enova, borderRadius: 9 });
-    side8.drawText(n, { x: 47, y: sy, size: 9, font: fontBold, color: COLORS.card });
-    side8.drawText(safePDF(t), { x: 64, y: sy, size: 9, font: fontNormal, color: COLORS.textPrimary });
-  });
-  y8 -= steg.length * 18 + 12;
-
-  // Dokumentasjonskrav per tiltak
-  seksjonHeader(side8, "Dokumentasjon Enova krever", 40, y8, fontBold);
-  y8 -= 18;
-
-  const DOKS = {
-    isolering_loft:   "Faktura + dokumentasjon på isolasjonstykkelse",
-    isolering_vegger: "Faktura + dokumentasjon på isolasjonstykkelse",
-    varmepumpe_lv:    "Faktura fra godkjent installatør + COP/SPF-spesifikasjon",
-    bergvarme:        "Faktura fra godkjent installatør + boredokumentasjon + SPF",
-    vinduer:          "Faktura + U-verdi-dokumentasjon (maks 0,8 W/m²K)",
-    ytterdører:       "Faktura + U-verdi-dokumentasjon",
-    ventilasjon:      "Faktura fra godkjent installatør + SFP-verdi",
-    solceller:        "Faktura + nettilknytningsavtale + tekniske spesifikasjoner",
+  const d = {
+    pakke,
+    adresse: typeof data?.input?.adresse === "string" ? data.input.adresse.trim() : "",
+    merkeNå, sluttMerke,
+    kwhNå: res.kwhPerM2 || 0,
+    kwhEtter: steg.length ? steg[steg.length - 1].kwhEtter : res.kwhPerM2 || 0,
+    steg, alternativer, valgtVarmepumpe,
+    totInv, totStøtte, totBes, totNetto: Math.max(0, totInv - totStøtte),
+    enovaAntall: rensede.filter(t => t.kategori === "enova_kvalifisert").length,
+    bygLabel: res.bygData?.label || "-",
+    boligLabel: res.bolig?.label || "-",
+    klimaLabel: res.klima?.label?.split("(")[0]?.trim() || "-",
+    oppvLabel: res.oppvData?.label || "-",
+    areal: res.areal,
+    totalKwh: res.totalKwh,
   };
 
-  // KUN Enova-kvalifiserte
-  enovaTiltak.forEach((t, i) => {
-    const ry = y8 - i * 26;
-    if (ry < 200) return;
-    side8.drawRectangle({ x: 40, y: ry - 22, width: LAYOUT.contentWidth, height: 26, color: i % 2 === 0 ? COLORS.background : COLORS.card });
-    side8.drawText(safePDF(`${t.navn} (${fmtStøtte(t)})`), {
-      x: 50, y: ry - 8, size: 9, font: fontBold, color: COLORS.primary,
-    });
-    side8.drawText(safePDF(DOKS[t.id] || "Faktura fra godkjent fagperson + tekniske spesifikasjoner"), {
-      x: 50, y: ry - 20, size: 8, font: fontNormal, color: COLORS.textSecondary,
-    });
-  });
-  const docBlokkH = enovaTiltak.length * 26 + 12;
-  y8 -= docBlokkH;
+  const pdf = await PDFDocument.create();
+  pdf.registerFontkit(fontkit);
+  pdf.setTitle(pakke === "oppgraderingsplan" ? "BoligEffekt - Oppgraderingsplan" : "BoligEffekt - Energirapport");
+  pdf.setAuthor("BoligEffekt");
+  pdf.setLanguage("nb-NO");
+  const filer = lesFonter();
+  const f = {
+    serif: await pdf.embedFont(filer.serif, { subset: true }),
+    sans: await pdf.embedFont(filer.sans, { subset: true }),
+    sansMed: await pdf.embedFont(filer.sansMed, { subset: true }),
+  };
+  const logo = filer.logo ? await pdf.embedPng(filer.logo) : null;
+  const dato = new Date().toLocaleDateString("nb-NO", { day: "numeric", month: "long", year: "numeric", timeZone: "Europe/Oslo" });
 
-  // Ferdig søknadstekst (KUN Enova-tiltak)
-  if (y8 > 140 && enovaTiltak.length > 0) {
-    seksjonHeader(side8, "Ferdig søknadstekst (kopier og lim inn)", 40, y8, fontBold);
-    y8 -= 14;
-    const enovaKwhSpart = enovaTiltak.reduce((s, t) => s + Math.round((data.resultat.oppvarmingKwh ?? totalKwh) * (t.kWh_pct || 0)), 0);
-    const enovaBes = enovaTiltak.reduce((s, t) => s + (t.besparelse_kr || 0), 0);
-    const sokTekst = `Jeg søker om støtte til energitiltak i min bolig. Boligen ble bygget i perioden ${bygData?.label || "-"} og har i dag estimert energimerke ${merke?.merke || "-"}. Tiltakene jeg planlegger er: ${enovaTiltak.map(t => t.navn).join(", ")}. Forventet energibesparelse er ca. ${enovaKwhSpart.toLocaleString("no")} kWh/år, tilsvarende ca. ${fmtKrÅr(enovaBes)} i reduserte strømutgifter. Tiltakene vil forbedre boligens energimerke fra ${merke?.merke || "-"} til estimert ${merkePotensial?.merke || "-"}.`;
-    const sokLinjer = wrapText(sokTekst, fontNormal, 8.5, LAYOUT.contentWidth - 20);
-    const sokH = Math.min(sokLinjer.length, 8) * 12 + 16;
-    side8.drawRectangle({ x: 40, y: y8 - sokH, width: LAYOUT.contentWidth, height: sokH, color: COLORS.background, borderRadius: 4 });
-    side8.drawRectangle({ x: 40, y: y8 - sokH, width: 3, height: sokH, color: COLORS.primary });
-    sokLinjer.slice(0, 8).forEach((l, i) => {
-      side8.drawText(safePDF(l), { x: 52, y: y8 - 12 - i * 12, size: 8.5, font: fontNormal, color: COLORS.textPrimary });
-    });
+  const r = new Rapport(pdf, f, logo, dato);
+  tegnForside(r, d);
+
+  if (pakke === "oppgraderingsplan") {
+    if (steg.length) tegnPlan(r, d);
+    tegnNåtilstand(r, d, res);
+    tegnEnova(r, d);
+    tegnSøknad(r, d, res);
+    tegnAvslutning(r, d, res);
   }
 
-  footer(side8, fontNormal, fontBold);
-
-  // ═══════════════════════════════════════════════════════════
-  // SIDE 9 — FINANSIERING OG VERDIØKNING
-  // ═══════════════════════════════════════════════════════════
-  const side9 = pdfDoc.addPage([LAYOUT.pageWidth, LAYOUT.pageHeight]);
-  sideHeader(side9, "Finansiering og verdiøkning", 9, totSider, fontNormal, fontBold);
-
-  let y9 = LAYOUT.pageHeight - 100;
-  seksjonHeader(side9, "Finansieringsalternativer", 40, y9, fontBold);
-  y9 -= 18;
-
-  const finans = [
-    ["Grønt boliglån", "Mange banker tilbyr 0,2-0,5 prosentpoeng lavere rente når boligen er oppgradert til merke A eller B. Spør banken din.", COLORS.enova],
-    ["Husbanken grønt lån", "Gunstig finansiering for energioppgradering av eldre boliger. Se husbanken.no for vilkår.", COLORS.primary],
-    ["Kombiner tiltak", "Bestill flere tiltak hos samme håndverker - reduser riggkostnader og få bedre totalpris.", COLORS.accent],
-  ];
-  finans.forEach((f, i) => {
-    const fy = y9 - i * 64;
-    side9.drawRectangle({ x: 40, y: fy - 56, width: LAYOUT.contentWidth, height: 60, color: COLORS.background, borderRadius: 4 });
-    side9.drawRectangle({ x: 40, y: fy - 56, width: 3, height: 60, color: f[2] });
-    side9.drawText(safePDF(f[0]), { x: 52, y: fy - 14, size: 10, font: fontBold, color: COLORS.primary });
-    wrapText(f[1], fontNormal, 8.5, LAYOUT.contentWidth - 30).slice(0, 3).forEach((l, li) => {
-      side9.drawText(safePDF(l), { x: 52, y: fy - 28 - li * 11, size: 8.5, font: fontNormal, color: COLORS.textSecondary });
-    });
-  });
-  y9 -= finans.length * 64 + 12;
-
-  // Verdiøkning
-  seksjonHeader(side9, "Verdiøkning ved energimerke-løft", 40, y9, fontBold);
-  y9 -= 18;
-  side9.drawText(safePDF(
-    `Boligen din kan gå fra ${merke?.merke || "-"} til ${merkePotensial?.merke || "-"} med tiltakene i denne rapporten.`
-  ), { x: 40, y: y9, size: 9, font: fontBold, color: COLORS.textPrimary });
-  y9 -= 14;
-  const verdiTekst = "Boliger med bedre energimerke selges ofte raskere og til høyere pris. Effekten varierer med marked og område, men kjøpere ser positivt på lavere strømkostnader og mindre behov for oppgradering. Ved salg er energimerke ofte en del av prisvurderingen.";
-  wrapText(verdiTekst, fontNormal, 9, LAYOUT.contentWidth - 20).slice(0, 6).forEach((l, i) => {
-    side9.drawText(safePDF(l), { x: 40, y: y9 - i * 13, size: 9, font: fontNormal, color: COLORS.textSecondary });
-  });
-
-  footer(side9, fontNormal, fontBold);
-
-  // ═══════════════════════════════════════════════════════════
-  // SIDE 10 — FORUTSETNINGER OG BEGRENSNINGER
-  // ═══════════════════════════════════════════════════════════
-  const side10 = pdfDoc.addPage([LAYOUT.pageWidth, LAYOUT.pageHeight]);
-  sideHeader(side10, "Forutsetninger og begrensninger", 10, totSider, fontNormal, fontBold);
-
-  let y10 = LAYOUT.pageHeight - 100;
-
-  seksjonHeader(side10, "Antakelser bak tallene", 40, y10, fontBold);
-  y10 -= 18;
-  const ant = [
-    `Strømpris brukt i beregning: ${oppvData ? "vektet ut fra valgt oppvarming" : "1,40 kr/kWh basert på SSB Q3 2025"}.`,
-    `Klimasone: ${klima?.label || "-"}.`,
-    `U-verdier: estimert fra byggeår (${bygData?.label || "-"}) basert på TEK-historikk - ikke målt.`,
-    `Enova-satser: gjeldende fra august 2025 (kan endres).`,
-    `Levetid: tiltakene antas å ha 15-30 års levetid.`,
-  ];
-  ant.forEach((a, i) => {
-    side10.drawText(safePDF("- " + a), {
-      x: 40, y: y10 - i * 14, size: 8.5, font: fontNormal, color: COLORS.textPrimary,
-    });
-  });
-  y10 -= ant.length * 14 + 16;
-
-  seksjonHeader(side10, "Usikkerhet", 40, y10, fontBold);
-  y10 -= 18;
-  const usikkerhetTekst = "Disse tallene er estimater, ikke målte verdier. Faktisk besparelse avhenger av blant annet kvaliteten på utførelsen, brukervaner, prisutvikling på strøm, og hvilke tiltak som faktisk kombineres. Påliteligheten øker betydelig når en energirådgiver utfører fysisk befaring.";
-  wrapText(usikkerhetTekst, fontNormal, 9, LAYOUT.contentWidth - 20).slice(0, 5).forEach((l, i) => {
-    side10.drawText(safePDF(l), { x: 40, y: y10 - i * 13, size: 9, font: fontNormal, color: COLORS.textSecondary });
-  });
-  y10 -= 80;
-
-  // Tydelig grenseoppgang
-  side10.drawRectangle({ x: 40, y: y10 - 80, width: LAYOUT.contentWidth, height: 84, color: COLORS.accentLight, borderRadius: 4 });
-  side10.drawRectangle({ x: 40, y: y10 - 80, width: 3, height: 84, color: COLORS.accent });
-  side10.drawText(safePDF("Hva en energirådgiver tilfører som BoligEffekt ikke gjør"), {
-    x: 52, y: y10 - 14, size: 10, font: fontBold, color: COLORS.primary,
-  });
-  const ergTekst = "BoligEffekt erstatter ikke en fysisk befaring fra energirådgiver. En rådgiver vil måle faktiske U-verdier, gjøre lufttetthetstest, og kan utstede offisielt energimerke. Vår rapport er steget før du eventuelt kontakter rådgiver eller søker Enova.";
-  wrapText(ergTekst, fontNormal, 8.5, LAYOUT.contentWidth - 30).slice(0, 5).forEach((l, i) => {
-    side10.drawText(safePDF(l), { x: 52, y: y10 - 30 - i * 11, size: 8.5, font: fontNormal, color: COLORS.textPrimary });
-  });
-  y10 -= 100;
-
-  // Final disclaimer
-  side10.drawRectangle({ x: 40, y: y10 - 24, width: LAYOUT.contentWidth, height: 28, color: COLORS.primaryDark, borderRadius: 4 });
-  side10.drawText(safePDF("Dette er ikke et offisielt energimerke og kan ikke brukes ved boligsalg."), {
-    x: 52, y: y10 - 16, size: 9, font: fontBold, color: COLORS.card,
-  });
-
-  footer(side10, fontNormal, fontBold);
-
-  // ─────────────────────────────────────────────────────────────
-  const bytes = await pdfDoc.save();
-  console.log(`[PDF] Ferdig - ${pdfDoc.getPageCount()} side(r), ${bytes.length} bytes`);
+  r.bunntekst();
+  const bytes = await pdf.save();
+  console.log(`[PDF] Ferdig - ${pdf.getPageCount()} side(r), ${bytes.length} bytes`);
   return bytes;
 }
 
-module.exports = { lagPDF, safePDF, wrapText, COLORS, TYPO, LAYOUT };
+module.exports = { lagPDF, safePDF, wrapText, COLORS, TYPO, LAYOUT, planSteg, karakterFor, rensTiltak };

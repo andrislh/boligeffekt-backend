@@ -8,7 +8,7 @@ const helmet      = require("helmet");
 const rateLimit   = require("express-rate-limit");
 const { Resend }  = require("resend");
 const { PDFDocument, rgb, StandardFonts } = require("pdf-lib");
-const { lagPDF } = require("./pdf-generator");
+const { lagPDF, planSteg, rensTiltak } = require("./pdf-generator");
 const leads = require("./leads");
 const crypto = require("crypto");
 
@@ -205,90 +205,73 @@ async function sendEpostOppgradering(epostAdresse, pdfBytes, data) {
   console.log("[E-POST] Sender Oppgraderingsplan til:", epostAdresse);
   console.log("[E-POST] Fra:", FROM_EMAIL);
   data = escDeep(data);
-  const { merke, kwhPerM2, tiltak, bygData, merkePotensial, totalKwh } = data.resultat;
-  // tiltak er allerede brukervalgte tiltak fra den interaktive flyten – ikke filtrer på prioritet
-  const høy       = tiltak;
-  const totInv    = høy.reduce((s, t) => s + t.kostnad_snitt, 0);
-  const totStøtte = sumStøtte(høy);
-  const netto     = totInv - totStøtte;
-  const totBes    = høy.reduce((s, t) => s + t.besparelse_kr, 0);
-  const breakEven = totBes > 0 ? Math.round(netto / totBes) : "–";
-  const bestTiltak = høy[0];
-  const top3 = høy.slice(0, 3);
-  // kWh_pct er andel av OPPVARMINGSbehovet – bruk oppvarmingKwh når frontend sender det
-  const oppvKwh = data.resultat.oppvarmingKwh ?? totalKwh;
-  const kwhSpart = høy.reduce((s, t) => s + Math.round(oppvKwh * t.kWh_pct), 0);
-  const søknadstekst = `Jeg søker om støtte til energitiltak i min bolig. Boligen ble bygget i perioden ${bygData.label} og har i dag estimert energimerke ${merke.merke}. Tiltakene jeg planlegger å gjennomføre er: ${høy.map(t => t.navn).join(", ")}. Forventet energibesparelse er ca. ${kwhSpart.toLocaleString("no")} kWh per år, noe som tilsvarer ca. ${totBes.toLocaleString("no")} kroner i reduserte strømutgifter. Tiltakene vil forbedre boligens energimerke fra ${merke.merke} til estimert ${merkePotensial ? merkePotensial.merke : "B"}.`;
+  const res = data.resultat;
+  const { merke, kwhPerM2 } = res;
+  // Samme regler som PDF-en: maks én varmepumpe, merket regnes ut fra valgte tiltak
+  const { tiltak: valgte } = rensTiltak(res.tiltak || []);
+  const steg      = planSteg(res, valgte);
+  const sluttMerke = steg.length ? steg[steg.length - 1].merkeEtter : merke.merke;
+  const totInv    = valgte.reduce((s, t) => s + (t.kostnad_snitt || 0), 0);
+  const totStøtte = sumStøtte(valgte);
+  const netto     = Math.max(0, totInv - totStøtte);
+  const totBes    = valgte.reduce((s, t) => s + (t.besparelse_kr || 0), 0);
+  const harEnova  = valgte.some(t => t.kategori === "enova_kvalifisert");
+  const sider     = (await PDFDocument.load(pdfBytes)).getPageCount();
+  const kr        = n => `${Math.round(n || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ")} kr`;
+  const tittel    = sluttMerke !== merke.merke ? `Din plan fra ${merke.merke} til ${sluttMerke}` : `Din oppgraderingsplan`;
+  const serif     = "Georgia,'Times New Roman',serif";
+  const sans      = "'DM Sans',Arial,Helvetica,sans-serif";
 
   const result = await resend.emails.send({
     from: FROM_EMAIL,
     to: epostAdresse,
-    subject: `Din Oppgraderingsplan - Merke ${merke.merke} til ${merkePotensial ? merkePotensial.merke : "B"} (${kwhPerM2} kWh/m²/år)`,
+    subject: `${tittel} - oppgraderingsplanen din fra BoligEffekt`,
     html: `
-      <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#f0ede8;padding:0 0 32px">
-        <div style="background:#1b3a5c;padding:28px 32px">
-          <h1 style="color:white;margin:0;font-size:22px">BoligEffekt</h1>
-          <p style="color:rgba(255,255,255,0.6);margin:4px 0 0;font-size:13px">Din Oppgraderingsplan er klar</p>
+      <div style="font-family:${sans};max-width:600px;margin:0 auto;background:#F7F4EE;padding:28px 0 32px;color:#1F1B16">
+        <div style="padding:0 32px 18px;border-bottom:1px solid #E4DDD2">
+          <span style="font-family:${serif};font-size:20px;color:#1F1B16">BoligEffekt</span>
         </div>
-        <div style="padding:32px">
-          <p style="color:#0f2540;font-size:15px;margin-bottom:24px">Hei,<br><br>Takk for kjøpet av Oppgraderingsplan! Her er din komplette energianalyse med handlingsplan. Rapporten er vedlagt som PDF (${pdfDoc_pageCount(10)} sider).</p>
+        <div style="padding:28px 32px 0">
+          <p style="font-size:12px;color:#1B3A5C;letter-spacing:0.06em;margin:0 0 8px">OPPGRADERINGSPLAN</p>
+          <h1 style="font-family:${serif};font-weight:500;font-size:28px;line-height:1.2;margin:0 0 12px">${tittel}</h1>
+          <p style="font-size:15px;line-height:1.6;color:#5E554A;margin:0 0 24px">Hei! Her er oppgraderingsplanen din. Hele rapporten ligger vedlagt som PDF (${sider} ${sider === 1 ? "side" : "sider"}).</p>
 
-          <div style="background:white;border-radius:12px;padding:20px;margin-bottom:16px;border:1px solid rgba(27,58,92,0.1)">
-            <h2 style="color:#1b3a5c;margin:0 0 12px;font-size:16px">Energistatus</h2>
-            <table style="width:100%;border-collapse:collapse">
-              <tr><td style="padding:7px 0;color:#6b7a8d;font-size:13px">Nåværende merke</td><td style="padding:7px 0;font-weight:bold;color:#0f2540;text-align:right">Merke ${merke.merke} – ${kwhPerM2} kWh/m²/år</td></tr>
-              <tr style="border-top:1px solid #f0ede8"><td style="padding:7px 0;color:#6b7a8d;font-size:13px">Potensielt merke</td><td style="padding:7px 0;font-weight:bold;color:#2ab55a;text-align:right">Merke ${merkePotensial ? merkePotensial.merke : "B"} med anbefalte tiltak</td></tr>
-            </table>
-          </div>
-
-          <div style="background:white;border-radius:12px;padding:20px;margin-bottom:16px;border:1px solid rgba(27,58,92,0.1)">
-            <h2 style="color:#1b3a5c;margin:0 0 12px;font-size:16px">Økonomianalyse</h2>
-            <table style="width:100%;border-collapse:collapse">
+          <div style="background:#FFFFFF;border:1px solid #E4DDD2;border-radius:12px;padding:20px;margin-bottom:16px">
+            <table style="width:100%;border-collapse:collapse;font-size:14px">
               ${[
-                ["Total investering",          `${totInv.toLocaleString("no")} kr`],
-                ["Estimert Enova-støtte", `${totStøtte.toLocaleString("no")} kr`],
-                ["Netto kostnad etter støtte", `${netto.toLocaleString("no")} kr`],
-                ["Estimert årsbesparelse",    `${totBes.toLocaleString("no")} kr`],
-                ["Besparelse over 10 år",     `${(totBes*10).toLocaleString("no")} kr`],
-                ["Break-even",                `${breakEven} år`],
-              ].map(([k, v]) => `<tr style="border-top:1px solid #f0ede8"><td style="padding:7px 0;color:#6b7a8d;font-size:13px">${k}</td><td style="padding:7px 0;font-weight:bold;color:#0f2540;text-align:right">${v}</td></tr>`).join("")}
+                ["Energimerke i dag", `${merke.merke} (ca. ${kwhPerM2} kWh/m² per år)`],
+                ["Etter planen", `${sluttMerke} (estimert)`],
+                ["Samlet kostnad", `ca. ${kr(totInv)}`],
+                ["Enova-støtte (estimert)", totStøtte > 0 ? `ca. ${kr(totStøtte)}` : "Ingen"],
+                ["Kostnad etter støtte", kr(netto)],
+                ["Sparer per år", kr(totBes)],
+              ].map(([k, v], i) => `<tr${i ? ' style="border-top:1px solid #EFE9DF"' : ""}><td style="padding:8px 0;color:#5E554A">${k}</td><td style="padding:8px 0;text-align:right;font-weight:500">${v}</td></tr>`).join("")}
             </table>
           </div>
 
-          ${bestTiltak ? `
-          <div style="background:#1b3a5c;border-radius:12px;padding:18px;margin-bottom:16px">
-            <p style="color:#3ecf6e;font-size:11px;font-weight:800;letter-spacing:0.08em;margin:0 0 6px;text-transform:uppercase">Beste investering nå</p>
-            <p style="color:white;font-weight:bold;font-size:15px;margin:0 0 6px">${bestTiltak.navn}</p>
-            <p style="color:rgba(255,255,255,0.65);font-size:12px;margin:0">${bestTiltak.tilbakebetaling <= 30 ? bestTiltak.tilbakebetaling + " års tilbakebetaling" : "Lang sikt"} · Enova ${fmtStøtteK(bestTiltak)} · ~${bestTiltak.besparelse_kr.toLocaleString("no")} kr/år besparelse</p>
+          ${steg.length ? `
+          <div style="background:#FFFFFF;border:1px solid #E4DDD2;border-radius:12px;padding:20px;margin-bottom:16px">
+            <h2 style="font-family:${serif};font-weight:500;font-size:18px;margin:0 0 12px">Planen steg for steg</h2>
+            ${steg.map((t, i) => {
+              const forrige = i === 0 ? merke.merke : steg[i - 1].merkeEtter;
+              const nytt = t.merkeEtter !== forrige;
+              return `<div style="padding:10px 0;${i ? "border-top:1px solid #EFE9DF" : ""}">
+                <span style="display:inline-block;width:22px;height:22px;line-height:22px;border-radius:11px;background:#1B3A5C;color:#FFFFFF;text-align:center;font-size:12px;margin-right:10px">${i + 1}</span>
+                <span style="font-weight:500;font-size:14px">${t.navn}</span>
+                <span style="float:right;font-size:13px;color:${nytt ? "#157A3E" : "#5E554A"}">${nytt ? `Gir merke ${t.merkeEtter}` : `Fortsatt ${t.merkeEtter}`}</span>
+              </div>`;
+            }).join("")}
           </div>` : ""}
 
-          <div style="background:white;border-radius:12px;padding:20px;margin-bottom:16px;border:1px solid rgba(27,58,92,0.1)">
-            <h2 style="color:#1b3a5c;margin:0 0 12px;font-size:16px">Topp tiltak med Enova-søknad</h2>
-            ${top3.map(t => `
-              <div style="border-top:1px solid #f0ede8;padding:10px 0">
-                <p style="margin:0 0 3px;font-weight:700;color:#0f2540;font-size:13px">${t.navn}</p>
-                <p style="margin:0 0 6px;color:#6b7a8d;font-size:12px">Enova-støtte ${fmtStøtteK(t)} · ~${t.besparelse_kr.toLocaleString("no")} kr/år</p>
-                <a href="https://www.enova.no/privat/alle-energitiltak/" style="color:#1b3a5c;font-size:12px;font-weight:700">Søk Enova-støtte →</a>
-              </div>`).join("")}
-          </div>
+          ${harEnova ? `
+          <div style="background:#EFE9DF;border-radius:12px;padding:18px 20px;margin-bottom:16px">
+            <p style="margin:0;font-size:14px;line-height:1.6"><strong style="font-weight:500">Søk Enova før du bestiller arbeidet.</strong> Fakturaene må være datert etter at du har fått svar. Slik gjør du det står i rapporten, og du søker på <a href="https://www.enova.no/privat/" style="color:#1B3A5C">enova.no</a>.</p>
+          </div>` : ""}
 
-          <div style="background:#f7f5f2;border-radius:12px;padding:18px;margin-bottom:16px;border:1px solid rgba(27,58,92,0.08)">
-            <h2 style="color:#1b3a5c;margin:0 0 10px;font-size:15px">Ferdig søknadstekst for Enova</h2>
-            <p style="color:#6b7a8d;font-size:12px;margin:0 0 10px;font-style:italic">${søknadstekst}</p>
-            <p style="color:#6b7a8d;font-size:11px;margin:0">Kopier teksten og lim inn i Enova-søknaden din på enova.no</p>
-          </div>
-
-          <div style="background:white;border-radius:12px;padding:20px;margin-bottom:16px;border:1px solid rgba(27,58,92,0.1)">
-            <h2 style="color:#1b3a5c;margin:0 0 12px;font-size:16px">Finansieringstips</h2>
-            <p style="color:#6b7a8d;font-size:13px;margin:0 0 8px"><strong style="color:#0f2540">Grønt boliglån:</strong> Mange banker tilbyr lavere rente ved energioppgradering til A eller B-merke. Sjekk med din bank.</p>
-            <p style="color:#6b7a8d;font-size:13px;margin:0 0 8px"><strong style="color:#0f2540">Husbanken grønt lån:</strong> Gunstig finansiering for energioppgradering. <a href="https://www.husbanken.no" style="color:#1b3a5c;font-weight:700">husbanken.no →</a></p>
-            <p style="color:#6b7a8d;font-size:13px;margin:0"><strong style="color:#0f2540">Tips:</strong> Bestill flere tiltak hos samme håndverker for å redusere riggkostnader og få bedre totalpris.</p>
-          </div>
-
-          <p style="color:#6b7a8d;font-size:13px;line-height:1.6">Full rapport (${pdfDoc_pageCount(10)} sider) er vedlagt som PDF.<br>Spørsmål? Svar på denne e-posten.</p>
+          <p style="font-size:14px;line-height:1.6;color:#5E554A;margin:20px 0 0">Spørsmål? Svar på denne e-posten.</p>
         </div>
-        <div style="padding:0 32px;border-top:1px solid rgba(27,58,92,0.1)">
-          <p style="color:#bbb;font-size:11px;line-height:1.6;margin-top:20px">BoligEffekt · Estimat basert på NS-EN ISO 52000 og TEK-historikk.<br>For offisielt energimerke kreves godkjent energirådgiver.</p>
+        <div style="padding:20px 32px 0;margin-top:24px;border-top:1px solid #E4DDD2">
+          <p style="color:#857B6F;font-size:12px;line-height:1.6;margin:0">Tallene er estimater fra BoligEffekt, ikke et offisielt energimerke. Offisielt energimerke krever en energirådgiver.</p>
         </div>
       </div>`,
     attachments: [{ filename: `BoligEffekt-oppgraderingsplan-merke-${merke.merke}.pdf`, content: Buffer.from(pdfBytes).toString("base64") }],
@@ -302,7 +285,6 @@ async function sendEpostOppgradering(epostAdresse, pdfBytes, data) {
 }
 
 // Hjelpefunksjon brukt i e-post-HTML (returnerer statisk tall)
-function pdfDoc_pageCount(n) { return n; }
 
 // ── API-endepunkter ───────────────────────────────────────────
 

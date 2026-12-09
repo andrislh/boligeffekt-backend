@@ -13,7 +13,7 @@
 const fs = require("fs");
 const path = require("path");
 const { PDFDocument } = require("pdf-lib");
-const { lagPDF, safePDF } = require("./pdf-generator");
+const { lagPDF, safePDF, planSteg, karakterFor, rensTiltak } = require("./pdf-generator");
 
 let assertionsRun = 0;
 let assertionsFailed = 0;
@@ -141,9 +141,28 @@ const mockData = {
   const sizeKb = (bytes.length / 1024).toFixed(1);
   assert(`PDF generert (${sizeKb} KB)`, bytes.length > 5000);
 
-  // Verifiser side-telling med pdf-lib (1 forside + 10 nummererte sider)
+  // Antall sider avhenger av antall tiltak (forside, plan, boligen, Enova, søknad, avslutning)
   const doc = await PDFDocument.load(bytes);
-  assert(`PDF har 11 sider, forside + 10 (${doc.getPageCount()})`, doc.getPageCount() === 11);
+  assert(`PDF har mellom 6 og 9 sider (${doc.getPageCount()})`, doc.getPageCount() >= 6 && doc.getPageCount() <= 9);
+  assert("PDF har tittel satt", /BoligEffekt/.test(doc.getTitle() || ""));
+
+  const liten = await lagPDF(mockData, "energirapport");
+  const litenDoc = await PDFDocument.load(liten);
+  assert(`Energirapport er én side (${litenDoc.getPageCount()})`, litenDoc.getPageCount() === 1);
+
+  // 6. Plan og varmepumper
+  console.log("\nPlan og varmepumper:");
+  assert("karakterFor(180, 215) = D", karakterFor(180, 215) === "D");
+  assert("karakterFor(80, 215) = A", karakterFor(80, 215) === "A");
+  const steg = planSteg(mockData.resultat, mockData.resultat.tiltak.slice(0, 2));
+  assert("planSteg gir lavere kWh etter hvert steg", steg[1].kwhEtter < steg[0].kwhEtter && steg[0].kwhEtter < mockData.resultat.kwhPerM2 + 1);
+  const { tiltak: rens, alternativer } = rensTiltak(mockData.resultat.tiltak);
+  assert("Bare én varmepumpe regnes med når to er valgt",
+    rens.filter(t => ["varmepumpe_ll","varmepumpe_lv","bergvarme"].includes(t.id)).length === 1 && alternativer.length === 1);
+  assert("Varmepumpen som sparer mest beholdes", rens.some(t => t.id === "varmepumpe_lv"));
+  const utenVP = { ...mockData, resultat: { ...mockData.resultat, tiltak: [] } };
+  const tom = await lagPDF(utenVP, "oppgraderingsplan");
+  assert("PDF uten valgte tiltak krasjer ikke", tom.length > 5000);
 
   // 5. Lagre sample (hopp over hvis filen er låst av PDF-viewer)
   const samplesDir = path.join(__dirname, "samples");
