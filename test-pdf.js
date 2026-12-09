@@ -152,8 +152,12 @@ const mockData = {
 
   // 6. Plan og varmepumper
   console.log("\nPlan og varmepumper:");
+  // Enovas skala fra 2026, småhus 160 m²: A <= 90, B <= 105
+  assert("karakterFor(90, 160) = A", karakterFor(90, 160) === "A");
+  assert("karakterFor(105, 160) = B", karakterFor(105, 160) === "B");
+  assert("karakterFor(106, 160) = C", karakterFor(106, 160) === "C");
   assert("karakterFor(180, 215) = D", karakterFor(180, 215) === "D");
-  assert("karakterFor(80, 215) = A", karakterFor(80, 215) === "A");
+  assert("Leilighet bruker boligblokk-skalaen", karakterFor(110, 65, "boligblokk") === "C" && karakterFor(110, 65) === "B");
   const steg = planSteg(mockData.resultat, mockData.resultat.tiltak.slice(0, 2));
   assert("planSteg gir lavere kWh etter hvert steg", steg[1].kwhEtter < steg[0].kwhEtter && steg[0].kwhEtter < mockData.resultat.kwhPerM2 + 1);
   const { tiltak: rens, alternativer } = rensTiltak(mockData.resultat.tiltak);

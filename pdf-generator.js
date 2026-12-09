@@ -131,15 +131,20 @@ function betalerSeg(t) {
   return tb > 30 ? "over 30 år" : `ca. ${tb} år`;
 }
 
-// Energimerke-grenser etter oppvarmet areal (kopi av karakterGrenser i frontend)
-function karakterFor(kwhPerM2, BRA) {
+// Enovas karakterskala fra 1. januar 2026: vektet levert energi, grense = fast + korreksjon/areal.
+// Kopi av SKALA_2026/karakterGrenser i frontend. Leilighet bruker boligblokk, resten småhus.
+const SKALA_2026 = {
+  småhus:     [[85, 800], [95, 1600], [155, 2500], [210, 4100], [265, 5800], [315, 8000]],
+  boligblokk: [[80, 600], [95, 700],  [140, 900],  [185, 1100], [230, 1300], [270, 1500]],
+};
+function karakterFor(kwhPerM2, BRA, kategori = "småhus") {
   const a = Math.max(BRA || 100, 30);
-  const grenser = [
-    ["A", 95 + 800 / a], ["B", 120 + 1600 / a], ["C", 145 + 2500 / a],
-    ["D", 175 + 4100 / a], ["E", 205 + 5800 / a], ["F", 250 + 8000 / a],
-  ];
-  const g = grenser.find(([, maks]) => kwhPerM2 <= maks);
-  return g ? g[0] : "G";
+  const skala = SKALA_2026[kategori] || SKALA_2026.småhus;
+  const i = skala.findIndex(([fast, korr]) => kwhPerM2 <= fast + korr / a);
+  return i >= 0 ? "ABCDEF"[i] : "G";
+}
+function kategoriFor(res) {
+  return res.kategori || (res.bolig?.id === "leilighet" ? "boligblokk" : "småhus");
 }
 
 // Merket etter hvert steg (kopi av planSteg i frontend)
@@ -150,7 +155,7 @@ function planSteg(resultat, tiltak) {
   return tiltak.map(t => {
     rest *= 1 - (t.kWh_pct || 0);
     const kwhEtter = Math.round(fastDel + oppvDel * rest);
-    return { ...t, kwhEtter, merkeEtter: karakterFor(kwhEtter, resultat.areal) };
+    return { ...t, kwhEtter, merkeEtter: karakterFor(kwhEtter, resultat.areal, kategoriFor(resultat)) };
   });
 }
 
@@ -390,7 +395,7 @@ function tegnForside(r, d) {
   skala(side, X + 20, y - 78, W - 40, d.merkeNå, d.sluttMerke, f);
   const kwhTekst = d.sluttMerke && d.sluttMerke !== d.merkeNå
     ? `I dag ca. ${tall(d.kwhNå)} kWh/m² per år. Etter planen ca. ${tall(d.kwhEtter)} kWh/m².`
-    : `Ca. ${tall(d.kwhNå)} kWh/m² levert energi per år.`;
+    : `Ca. ${tall(d.kwhNå)} kWh/m² vektet levert energi per år.`;
   T(side, kwhTekst, X + 20, y - 116, f.sans, 9, COLORS.muted);
   y -= kortH + 16;
 
@@ -582,7 +587,7 @@ function tegnNåtilstand(r, d, res) {
 
   // Hva betyr karakteren
   r.overskrift("Hva betyr merket?");
-  r.tekst(`Boligen din har estimert merke ${d.merkeNå} (ca. ${tall(d.kwhNå)} kWh/m² levert energi per år). ` +
+  r.tekst(`Boligen din har estimert merke ${d.merkeNå} (ca. ${tall(d.kwhNå)} kWh/m² vektet levert energi per år). ` +
     (d.sluttMerke !== d.merkeNå ? `Med planen i denne rapporten kan den nå estimert merke ${d.sluttMerke}.` : "Planen flytter ikke merket, men kan likevel gi lavere strømregning."),
     { color: COLORS.ink });
   r.y -= 10;
@@ -743,6 +748,7 @@ function tegnAvslutning(r, d, res) {
   r.overskrift("Antakelser bak tallene");
   [
     `Energipris: vektet ut fra oppvarmingen du oppga${res.oppvData?.label ? ` (${res.oppvData.label})` : ""}.`,
+    "Energimerket: Enovas karakterskala fra 1. januar 2026. Fjernvarme og biobrensel teller 0,45, strøm 1.",
     `Klimasone: ${d.klimaLabel}.`,
     `U-verdier: typiske for byggeår ${d.bygLabel}, ikke målt.`,
     "Enova-satser: gjeldende fra august 2025. De kan endres, så sjekk enova.no før du søker.",
@@ -776,7 +782,7 @@ async function lagPDF(data, pakke) {
   const { tiltak: rensede, alternativer, valgtVarmepumpe } = rensTiltak(res.tiltak || []);
   const steg = planSteg(res, rensede);
 
-  const merkeNå = res.merke?.merke || karakterFor(res.kwhPerM2 || 0, res.areal);
+  const merkeNå = res.merke?.merke || karakterFor(res.kwhPerM2 || 0, res.areal, kategoriFor(res));
   const sluttMerke = steg.length ? steg[steg.length - 1].merkeEtter : (res.merkePotensial?.merke || merkeNå);
   const totInv = rensede.reduce((s, t) => s + (t.kostnad_snitt || 0), 0);
   const totStøtte = Math.min(rensede.reduce((s, t) => s + estStøtte(t), 0), ENOVA_MAKS_PER_BOLIG);
