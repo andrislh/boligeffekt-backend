@@ -500,12 +500,18 @@ app.post("/api/lead", async (req, res) => {
       to: LEAD_MOTTAKER,
       subject: `Ny lead: ${sNavn} – Merke ${sMerke}`,
       html: `
-        <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;background:#f0ede8;padding:0 0 28px">
-          <div style="background:#1b3a5c;padding:22px 28px"><h2 style="color:white;margin:0;font-size:18px">BoligEffekt – Ny lead</h2></div>
-          <div style="padding:24px 28px">
-            <table style="width:100%;border-collapse:collapse;background:white;border-radius:10px;overflow:hidden">
-              ${[["Navn", sNavn], ["Telefon", sTelefon], ["E-post", sEpost], ["Region", sRegion], ["Energimerke", `Merke ${sMerke}`], ["Tidsramme", sTid], ["Tiltak (fag)", sTiltak], ["Samtykke deling", samtykke === true ? "Ja" : "NEI – ikke formidle"]]
-                .map(([k, v]) => `<tr><td style="padding:11px 16px;color:#6b7a8d;font-size:13px;border-bottom:1px solid #f0ede8;width:38%">${k}</td><td style="padding:11px 16px;font-weight:700;color:#0f2540;font-size:13px;border-bottom:1px solid #f0ede8">${v}</td></tr>`).join("")}
+        <div style="font-family:'DM Sans',Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;background:#F7F4EE;padding:24px 0 28px;color:#1F1B16">
+          <div style="padding:0 28px 16px;border-bottom:1px solid #E4DDD2">
+            <span style="font-family:Georgia,'Times New Roman',serif;font-size:19px">BoligEffekt</span>
+          </div>
+          <div style="padding:22px 28px 0">
+            <p style="font-size:12px;color:#1B3A5C;letter-spacing:0.06em;margin:0 0 6px">NY HENVENDELSE</p>
+            <h1 style="font-family:Georgia,'Times New Roman',serif;font-weight:500;font-size:24px;margin:0 0 16px">${sNavn}, merke ${sMerke}</h1>
+            <table style="width:100%;border-collapse:collapse;background:#FFFFFF;border:1px solid #E4DDD2;border-radius:12px">
+              ${[["Navn", sNavn], ["Telefon", sTelefon], ["E-post", sEpost], ["Region", sRegion], ["Energimerke", `Merke ${sMerke}`], ["Tidsramme", sTid], ["Tiltak", sTiltak],
+                 ["Samtykke til deling", samtykke === true ? "Ja" : "NEI, ikke formidle"],
+                 ["Lagret i databasen", leadId != null ? `Ja (nr. ${leadId})` : "Nei, bare denne e-posten"]]
+                .map(([k, v], i) => `<tr><td style="padding:11px 16px;color:#5E554A;font-size:13px;${i ? "border-top:1px solid #EFE9DF;" : ""}width:38%;vertical-align:top">${k}</td><td style="padding:11px 16px;font-weight:500;font-size:13px;${i ? "border-top:1px solid #EFE9DF;" : ""}${(k === "Samtykke til deling" && samtykke !== true) || (k === "Lagret i databasen" && leadId == null) ? "color:#B45309" : ""}">${v}</td></tr>`).join("")}
             </table>
           </div>
         </div>`,

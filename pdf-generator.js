@@ -663,14 +663,15 @@ function tegnEnova(r, d) {
   }
 
   if (egen.length) {
+    const ingress = "Disse betaler du selv, men de lønner seg likevel." +
+      (egen.some(t => t.id === "varmepumpe_ll") ? " Luft/luft-varmepumpe har ikke Enova-støtte etter august 2025." : "");
     if (enova.length && r.y > 330) {
       r.y -= 10;
       r.overskrift("Tiltak uten Enova-støtte");
-      r.tekst("Disse betaler du selv, men de lønner seg likevel. Luft/luft-varmepumpe har ikke Enova-støtte etter august 2025.", { size: 9 });
+      r.tekst(ingress, { size: 9 });
       r.y -= 6;
     } else {
-      r.nySide("Uten støtte", "Tiltak uten Enova-støtte",
-        "Disse betaler du selv, men de lønner seg likevel. Luft/luft-varmepumpe har ikke Enova-støtte etter august 2025.");
+      r.nySide("Uten støtte", "Tiltak uten Enova-støtte", ingress);
     }
     egen.forEach(t => tiltakKort(r, t, { visDoks: false }));
   }
