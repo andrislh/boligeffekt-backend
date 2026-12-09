@@ -9,6 +9,8 @@ const rateLimit   = require("express-rate-limit");
 const { Resend }  = require("resend");
 const { PDFDocument, rgb, StandardFonts } = require("pdf-lib");
 const { lagPDF } = require("./pdf-generator");
+const leads = require("./leads");
+const crypto = require("crypto");
 
 // ── Startup-sjekk ─────────────────────────────────────────────
 console.log("=== BoligEffekt backend starter ===");
@@ -16,6 +18,9 @@ console.log("RESEND_API_KEY:", process.env.RESEND_API_KEY ? "OK" : "MANGLER – 
 console.log("STRIPE_SECRET_KEY:", process.env.STRIPE_SECRET_KEY ? "OK" : "MANGLER!");
 console.log("STRIPE_WEBHOOK_SECRET:", process.env.STRIPE_WEBHOOK_SECRET ? "OK" : "MANGLER – webhook vil feile!");
 console.log("NODE_ENV:", process.env.NODE_ENV || "development");
+leads.init();
+console.log("DATABASE_URL:", leads.aktiv() ? "OK – henvendelser lagres i databasen" : "mangler – henvendelser sendes bare på e-post");
+console.log("ADMIN_TOKEN:", process.env.ADMIN_TOKEN ? "OK" : "mangler – eksport av henvendelser er av");
 
 const stripe = require("stripe")(process.env.STRIPE_SECRET_KEY);
 const resend = new Resend(process.env.RESEND_API_KEY);
@@ -490,6 +495,13 @@ app.post("/api/lead", async (req, res) => {
 
   console.log("[LEAD] Ny lead mottatt");
 
+  // Lagre først, så går ikke henvendelsen tapt om e-posten feiler.
+  const leadId = await leads.lagre({
+    type: "kontakt", navn, telefon, epost, merke,
+    tiltak: Array.isArray(tiltak) ? tiltak.map(t => String(t).slice(0, 80)) : null,
+    region, tidsramme, samtykke,
+  });
+
   // Escape all user data before inserting into HTML
   const TID_LABEL = { snarest: "Snarest mulig", "0-3": "Innen 3 mnd", "3-12": "Om 3–12 mnd", orientering: "Bare orientering" };
   const sNavn    = escHtml(navn);
@@ -517,11 +529,12 @@ app.post("/api/lead", async (req, res) => {
         </div>`,
     });
     if (sendt?.error) throw new Error(sendt.error.message || JSON.stringify(sendt.error));
+    await leads.markerSendt(leadId);
   } catch (err) {
-    // Leads lagres foreløpig bare som e-post. Feiler sendingen, går leaden tapt –
-    // derfor svarer vi med feil, så frontend kan be brukeren prøve igjen.
     console.error("[LEAD] E-post feil:", err.message);
-    return res.status(502).json({ feil: "Kunne ikke registrere forespørselen. Prøv igjen." });
+    // Er henvendelsen lagret, er den trygg selv om varselet feilet.
+    // Uten lagring går den tapt, så da ber vi brukeren prøve igjen.
+    if (leadId == null) return res.status(502).json({ feil: "Kunne ikke registrere forespørselen. Prøv igjen." });
   }
 
   res.json({ ok: true });
@@ -594,6 +607,7 @@ app.post("/api/capture-lead", async (req, res) => {
   const lenke   = process.env.FRONTEND_URL || "https://boligeffekt.no";
 
   console.log(`[CAPTURE] e-postfangst merke=${sMerke} kilde=${sKilde}`);
+  await leads.lagre({ type: "epostfangst", epost, merke, tiltak: tListe, region: null, tidsramme: null });
 
   // 1) Sammendrag til brukeren (det de ba om)
   try {
@@ -689,6 +703,33 @@ app.get("/api/benchmark", (req, res) => {
 
 // 6. Helsesjekk
 app.get("/", (req, res) => res.json({ status: "ok" }));
+
+// Eksport av henvendelser som CSV (åpnes i Excel/Numbers). Krever ADMIN_TOKEN,
+// enten som "Authorization: Bearer <token>" eller ?token=<token> i nettleseren.
+const adminLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false });
+function riktigToken(gitt) {
+  const fasit = process.env.ADMIN_TOKEN || "";
+  if (fasit.length < 20 || typeof gitt !== "string") return false;
+  const a = crypto.createHash("sha256").update(gitt).digest();
+  const b = crypto.createHash("sha256").update(fasit).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+app.get("/api/admin/leads.csv", adminLimiter, async (req, res) => {
+  const header = req.get("authorization") || "";
+  const gitt = header.startsWith("Bearer ") ? header.slice(7) : req.query.token;
+  if (!riktigToken(gitt)) return res.status(401).json({ feil: "Ikke tilgang" });
+  if (!leads.aktiv()) return res.status(503).json({ feil: "Databasen er ikke koblet til (DATABASE_URL mangler)" });
+  try {
+    const rader = await leads.hentAlle();
+    res.set("Content-Type", "text/csv; charset=utf-8");
+    res.set("Content-Disposition", `attachment; filename="boligeffekt-henvendelser-${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.set("Cache-Control", "no-store");
+    res.send(leads.tilCsv(rader));
+  } catch (err) {
+    console.error("[ADMIN] Eksport feilet:", err.message);
+    res.status(500).json({ feil: "Eksport feilet" });
+  }
+});
 
 // ── Claude API via fetch (ingen SDK) ──────────────────────────
 // Støtter flere mulige navn på API-nøkkelen i Railway/miljøvariabler
