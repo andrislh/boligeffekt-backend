@@ -21,6 +21,9 @@ const stripe = require("stripe")(process.env.STRIPE_SECRET_KEY);
 const resend = new Resend(process.env.RESEND_API_KEY);
 // onboarding@resend.dev er eneste avsender som fungerer uten domene-verifisering i Resend test-modus
 const FROM_EMAIL = "rapport@boligeffekt.no";
+// Mottaker for leads, feedback og e-postfangst. Sett LEAD_EPOST i Railway;
+// standardverdien beholder dagens oppførsel.
+const LEAD_MOTTAKER = process.env.LEAD_EPOST || "andrislhelle@gmail.com";
 
 // FREE_MODE: hopp over Stripe-verifisering og la rapporten genereres gratis.
 // Brukes for feedback-runder før vi tar penger. Stripe-infrastrukturen blir værende.
@@ -86,7 +89,19 @@ const nyheterLimiter = rateLimit({
   message: { feil: "For mange nyheterforespørsler – prøv igjen om litt." },
 });
 
+// Endepunkter som sender e-post til en adresse brukeren oppgir: strengere grense,
+// så de ikke kan brukes til å sende masse e-post fra vårt domene.
+const epostLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { feil: "For mange forespørsler – prøv igjen om en time." },
+});
+
 app.use("/api/", apiLimiter);
+app.use("/api/send-rapport",  epostLimiter);
+app.use("/api/capture-lead", epostLimiter);
 app.use("/api/chat",    chatMinuttLimiter, chatDagLimiter);
 app.use("/api/nyheter", nyheterLimiter);
 
@@ -110,14 +125,35 @@ function escHtml(s) {
 
 // ── Hjelpefunksjoner ──────────────────────────────────────────
 
+// Escaper alle tekstverdier i et objekt (dypt). Brukes på resultatdata fra
+// klienten før de settes inn i HTML-e-post, slik at ingen kan sende egen HTML
+// fra rapport@boligeffekt.no. PDF-en bruker rådata (tegnes som tekst).
+function escDeep(v) {
+  if (typeof v === "string") return escHtml(v);
+  if (Array.isArray(v)) return v.map(escDeep);
+  if (v && typeof v === "object") {
+    const ut = {};
+    for (const [k, x] of Object.entries(v)) ut[k] = escDeep(x);
+    return ut;
+  }
+  return v;
+}
+
+// Estimert Enova-støtte – samme regel som frontend og PDF:
+// støtte_snitt per tiltak, maks 100 000 kr per bolig.
+const ENOVA_MAKS_PER_BOLIG = 100000;
+function estStøtte(t) { return Math.max(0, Number(t?.støtte_snitt ?? t?.støtte_max ?? 0) || 0); }
+function sumStøtte(liste) { return Math.min(liste.reduce((s, t) => s + estStøtte(t), 0), ENOVA_MAKS_PER_BOLIG); }
+function fmtStøtteK(t) { const v = estStøtte(t); return v > 0 ? `ca. ${Math.round(v / 1000)}k kr` : "ingen"; }
+
 
 // ── Send e-post: Energirapport ────────────────────────────────
 async function sendEpost(epostAdresse, pdfBytes, data) {
   console.log("[E-POST] Sender Energirapport til:", epostAdresse);
   console.log("[E-POST] Fra:", FROM_EMAIL);
+  data = escDeep(data);
   const { merke, kwhPerM2, tiltak } = data.resultat;
-  // Bruker støtte_max for konsistens med "inntil X kr"-visning per tiltak
-  const totalStøtte = tiltak.filter(t => t.prioritet === "høy").reduce((s, t) => s + t.støtte_max, 0);
+  const totalStøtte = sumStøtte(tiltak.filter(t => t.prioritet === "høy"));
 
   const result = await resend.emails.send({
     from: FROM_EMAIL,
@@ -136,7 +172,7 @@ async function sendEpost(epostAdresse, pdfBytes, data) {
             <table style="width:100%;border-collapse:collapse">
               <tr><td style="padding:8px 0;color:#6b7a8d;font-size:14px">Energimerke</td><td style="padding:8px 0;font-weight:bold;color:#0f2540;text-align:right">Merke ${merke.merke} – ${merke.epbd}</td></tr>
               <tr style="border-top:1px solid #f0ede8"><td style="padding:8px 0;color:#6b7a8d;font-size:14px">Energibruk</td><td style="padding:8px 0;font-weight:bold;color:#0f2540;text-align:right">${kwhPerM2} kWh/m²/år</td></tr>
-              <tr style="border-top:1px solid #f0ede8"><td style="padding:8px 0;color:#6b7a8d;font-size:14px">Mulig Enova-støtte</td><td style="padding:8px 0;font-weight:bold;color:#2ab55a;text-align:right">inntil ${totalStøtte.toLocaleString("no")} kr</td></tr>
+              <tr style="border-top:1px solid #f0ede8"><td style="padding:8px 0;color:#6b7a8d;font-size:14px">Mulig Enova-støtte</td><td style="padding:8px 0;font-weight:bold;color:#2ab55a;text-align:right">ca. ${totalStøtte.toLocaleString("no")} kr</td></tr>
             </table>
           </div>
           <div style="background:#1b3a5c;border-radius:12px;padding:20px;margin-bottom:20px">
@@ -163,12 +199,12 @@ async function sendEpost(epostAdresse, pdfBytes, data) {
 async function sendEpostOppgradering(epostAdresse, pdfBytes, data) {
   console.log("[E-POST] Sender Oppgraderingsplan til:", epostAdresse);
   console.log("[E-POST] Fra:", FROM_EMAIL);
+  data = escDeep(data);
   const { merke, kwhPerM2, tiltak, bygData, merkePotensial, totalKwh } = data.resultat;
   // tiltak er allerede brukervalgte tiltak fra den interaktive flyten – ikke filtrer på prioritet
   const høy       = tiltak;
   const totInv    = høy.reduce((s, t) => s + t.kostnad_snitt, 0);
-  // Bruker støtte_max for konsistens med "inntil X kr"-visning per tiltak
-  const totStøtte = høy.reduce((s, t) => s + t.støtte_max, 0);
+  const totStøtte = sumStøtte(høy);
   const netto     = totInv - totStøtte;
   const totBes    = høy.reduce((s, t) => s + t.besparelse_kr, 0);
   const breakEven = totBes > 0 ? Math.round(netto / totBes) : "–";
@@ -205,7 +241,7 @@ async function sendEpostOppgradering(epostAdresse, pdfBytes, data) {
             <table style="width:100%;border-collapse:collapse">
               ${[
                 ["Total investering",          `${totInv.toLocaleString("no")} kr`],
-                ["Mulig Enova-støtte (inntil)", `${totStøtte.toLocaleString("no")} kr`],
+                ["Estimert Enova-støtte", `${totStøtte.toLocaleString("no")} kr`],
                 ["Netto kostnad etter støtte", `${netto.toLocaleString("no")} kr`],
                 ["Estimert årsbesparelse",    `${totBes.toLocaleString("no")} kr`],
                 ["Besparelse over 10 år",     `${(totBes*10).toLocaleString("no")} kr`],
@@ -218,7 +254,7 @@ async function sendEpostOppgradering(epostAdresse, pdfBytes, data) {
           <div style="background:#1b3a5c;border-radius:12px;padding:18px;margin-bottom:16px">
             <p style="color:#3ecf6e;font-size:11px;font-weight:800;letter-spacing:0.08em;margin:0 0 6px;text-transform:uppercase">Beste investering nå</p>
             <p style="color:white;font-weight:bold;font-size:15px;margin:0 0 6px">${bestTiltak.navn}</p>
-            <p style="color:rgba(255,255,255,0.65);font-size:12px;margin:0">${bestTiltak.tilbakebetaling <= 30 ? bestTiltak.tilbakebetaling + " års tilbakebetaling" : "Lang sikt"} · Enova inntil ${(bestTiltak.støtte_max/1000).toFixed(0)}k kr · ~${bestTiltak.besparelse_kr.toLocaleString("no")} kr/år besparelse</p>
+            <p style="color:rgba(255,255,255,0.65);font-size:12px;margin:0">${bestTiltak.tilbakebetaling <= 30 ? bestTiltak.tilbakebetaling + " års tilbakebetaling" : "Lang sikt"} · Enova ${fmtStøtteK(bestTiltak)} · ~${bestTiltak.besparelse_kr.toLocaleString("no")} kr/år besparelse</p>
           </div>` : ""}
 
           <div style="background:white;border-radius:12px;padding:20px;margin-bottom:16px;border:1px solid rgba(27,58,92,0.1)">
@@ -226,7 +262,7 @@ async function sendEpostOppgradering(epostAdresse, pdfBytes, data) {
             ${top3.map(t => `
               <div style="border-top:1px solid #f0ede8;padding:10px 0">
                 <p style="margin:0 0 3px;font-weight:700;color:#0f2540;font-size:13px">${t.navn}</p>
-                <p style="margin:0 0 6px;color:#6b7a8d;font-size:12px">Støtte inntil ${(t.støtte_max/1000).toFixed(0)}k kr · ~${t.besparelse_kr.toLocaleString("no")} kr/år</p>
+                <p style="margin:0 0 6px;color:#6b7a8d;font-size:12px">Enova-støtte ${fmtStøtteK(t)} · ~${t.besparelse_kr.toLocaleString("no")} kr/år</p>
                 <a href="https://www.enova.no/privat/alle-energitiltak/" style="color:#1b3a5c;font-size:12px;font-weight:700">Søk Enova-støtte →</a>
               </div>`).join("")}
           </div>
@@ -322,6 +358,11 @@ app.get("/api/verifiser-betaling", async (req, res) => {
   }
 });
 
+// Teller sendinger per Stripe-økt (i minnet – nullstilles ved omstart; flyttes
+// til database når den er på plass).
+const sendteØkter = new Map();
+const MAKS_SENDINGER_PER_ØKT = 3;
+
 // 3. Generer og send PDF etter betaling
 app.post("/api/send-rapport", async (req, res) => {
   console.log("[RAPPORT] Mottatt forespørsel");
@@ -365,7 +406,16 @@ app.post("/api/send-rapport", async (req, res) => {
         return res.status(403).json({ feil: "Betaling ikke bekreftet" });
       }
 
-      kundeEpost = epost || session.customer_email;
+      // Betalt rapport sendes alltid til e-posten fra Stripe-betalingen når den finnes,
+      // og høyst MAKS_SENDINGER_PER_ØKT ganger per betaling. Før kunne én betaling
+      // brukes til å sende ubegrenset mange rapporter til vilkårlige adresser.
+      kundeEpost = session.customer_email || epost;
+      if (!kundeEpost) return res.status(400).json({ feil: "Mangler e-postadresse" });
+      const antall = sendteØkter.get(session_id) || 0;
+      if (antall >= MAKS_SENDINGER_PER_ØKT) {
+        return res.status(429).json({ feil: "Rapporten er allerede sendt. Kontakt kontakt@boligeffekt.no hvis du trenger den på nytt." });
+      }
+      sendteØkter.set(session_id, antall + 1);
       valgtPakke = pakke || session.metadata?.pakke || "energirapport";
     }
     console.log("[RAPPORT] Kunde e-post:", kundeEpost, "| Pakke:", valgtPakke);
@@ -451,9 +501,9 @@ app.post("/api/lead", async (req, res) => {
   const sTid     = escHtml(TID_LABEL[tidsramme] || tidsramme || "–");
 
   try {
-    await resend.emails.send({
+    const sendt = await resend.emails.send({
       from: FROM_EMAIL,
-      to: "andrislhelle@gmail.com",
+      to: LEAD_MOTTAKER,
       subject: `Ny lead: ${sNavn} – Merke ${sMerke}`,
       html: `
         <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;background:#f0ede8;padding:0 0 28px">
@@ -466,8 +516,12 @@ app.post("/api/lead", async (req, res) => {
           </div>
         </div>`,
     });
+    if (sendt?.error) throw new Error(sendt.error.message || JSON.stringify(sendt.error));
   } catch (err) {
+    // Leads lagres foreløpig bare som e-post. Feiler sendingen, går leaden tapt –
+    // derfor svarer vi med feil, så frontend kan be brukeren prøve igjen.
     console.error("[LEAD] E-post feil:", err.message);
+    return res.status(502).json({ feil: "Kunne ikke registrere forespørselen. Prøv igjen." });
   }
 
   res.json({ ok: true });
@@ -495,7 +549,7 @@ app.post("/api/feedback", async (req, res) => {
   try {
     await resend.emails.send({
       from: FROM_EMAIL,
-      to: "andrislhelle@gmail.com",
+      to: LEAD_MOTTAKER,
       subject: `Feedback FREE_MODE: ${sValg}`,
       html: `
         <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;background:#f0ede8;padding:0 0 28px">
@@ -572,7 +626,7 @@ app.post("/api/capture-lead", async (req, res) => {
   try {
     await resend.emails.send({
       from: FROM_EMAIL,
-      to: "andrislhelle@gmail.com",
+      to: LEAD_MOTTAKER,
       subject: `Ny e-postfangst: Merke ${sMerke}`,
       html: `
         <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;background:#f0ede8;padding:0 0 28px">
@@ -644,9 +698,13 @@ const CLAUDE_API_KEY =
   process.env.ANTHROPIC_API_KEY ||
   "";
 
+// Modell-ID fra miljøvariabel, så den kan byttes uten kodeendring når en modell
+// pensjoneres. Chat og nyheter svarte HTTP 500 i produksjon i desember 2026.
+const CLAUDE_MODEL = process.env.CLAUDE_MODEL || "claude-sonnet-5-5";
+
 async function callClaude({ system, messages, max_tokens = 600 }) {
   if (!CLAUDE_API_KEY) throw new Error("Claude API-nøkkel mangler (sett CLAUDE_API_KEY i Railway)");
-  const body = { model: "claude-sonnet-4-20250514", max_tokens, messages };
+  const body = { model: CLAUDE_MODEL, max_tokens, messages };
   if (system) body.system = system;
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -675,8 +733,14 @@ app.post("/api/chat", async (req, res) => {
     return res.status(400).json({ feil: "Ugyldig historikk" });
   console.log("[CHAT] Melding mottatt");
   try {
+    // API-et krever at samtalen starter med brukeren – hopp over velkomstmeldingen
+    // fra assistenten som frontend legger først i historikken.
+    const tidligere = historikk
+      .filter(h => h && typeof h.innhold === "string" && h.innhold.length <= 4000)
+      .map(h => ({ role: h.rolle === "user" ? "user" : "assistant", content: h.innhold }));
+    while (tidligere.length && tidligere[0].role !== "user") tidligere.shift();
     const messages = [
-      ...historikk.map(h => ({ role: h.rolle === "user" ? "user" : "assistant", content: h.innhold })),
+      ...tidligere,
       { role: "user", content: melding },
     ];
     const response = await callClaude({

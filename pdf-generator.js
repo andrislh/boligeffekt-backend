@@ -93,6 +93,12 @@ function wrapText(text, font, size, maxWidth) {
   return lines;
 }
 
+// Estimert Enova-støtte per tiltak. Frontend sender støtte_snitt = min(25 % av
+// typisk kostnad, makssats). Samme tall vises på nettsiden, i e-post og her.
+const ENOVA_MAKS_PER_BOLIG = 100000;
+function estStøtte(t) { return Math.max(0, Number(t?.støtte_snitt ?? t?.støtte_max ?? 0) || 0); }
+function fmtStøtte(t) { const v = estStøtte(t); return v > 0 ? `ca. ${fmtKr(v)}` : "Ingen"; }
+
 function fmtKr(n) { return Math.round(n).toLocaleString("no") + " kr"; }
 function fmtKrÅr(n) { return Math.round(n).toLocaleString("no") + " kr/år"; }
 
@@ -458,9 +464,9 @@ async function lagPDF(data, pakke) {
   const enovaTiltak     = (tiltak || []).filter(t => t.kategori === "enova_kvalifisert");
   const egenfinTiltak   = (tiltak || []).filter(t => t.kategori === "egenfinansiert");
 
-  // Totaler — bruker støtte_max for konsistens med "inntil X"-visning per tiltak
+  // Totaler — estimert støtte per tiltak, maks 100 000 kr per bolig (Enova 2025–2028)
   const totInv          = (tiltak || []).reduce((s, t) => s + (t.kostnad_snitt || 0), 0);
-  const totEnovaStøtte  = enovaTiltak.reduce((s, t) => s + (t.støtte_max || 0), 0);
+  const totEnovaStøtte  = Math.min(enovaTiltak.reduce((s, t) => s + estStøtte(t), 0), ENOVA_MAKS_PER_BOLIG);
   const totBes          = (tiltak || []).reduce((s, t) => s + (t.besparelse_kr || 0), 0);
   const totBes20        = totBes * 20;
   // CO2: estimert basert på nordisk strømmiks 17 g CO2/kWh + fossil andel
@@ -545,7 +551,7 @@ async function lagPDF(data, pakke) {
     `Du har ${enovaTiltak.length} tiltak som kvalifiserer for Enova-støtte og ${egenfinTiltak.length} lønnsomme egenfinansierte tiltak.`
   ), { x: 52, y: y - 16, size: 9.5, font: fontBold, color: COLORS.primary });
   side1.drawText(safePDF(
-    `Estimert Enova-støtte: inntil ${fmtKr(totEnovaStøtte)}.`
+    `Estimert Enova-støtte: ca. ${fmtKr(totEnovaStøtte)} (maks 100 000 kr per bolig).`
   ), { x: 52, y: y - 28, size: 8.5, font: fontNormal, color: COLORS.textSecondary });
   y -= 56;
 
@@ -612,35 +618,37 @@ async function lagPDF(data, pakke) {
   // Sammenligning
   seksjonHeader(side2, "Hva betyr karakteren din?", 40, y2, fontBold);
   y2 -= 18;
-  const sammenlignTekst = `Tilsvarende boliger fra ${bygData?.label || "denne perioden"} ligger typisk på merke F-G uten oppgraderinger. Med tiltakene i denne rapporten kan din nå merke ${merkePotensial?.merke || "C"}.`;
+  const sammenlignTekst = `Boligen din har estimert merke ${merke?.merke || "-"} (${kwhPerM2 ?? "-"} kWh/m2 per år). Med de anbefalte tiltakene kan den nå estimert merke ${merkePotensial?.merke || merke?.merke || "-"}.`;
   wrapText(sammenlignTekst, fontNormal, 9, LAYOUT.contentWidth - 20).slice(0, 4).forEach((l, i) => {
     side2.drawText(safePDF(l), { x: 40, y: y2 - i * 14, size: 9, font: fontNormal, color: COLORS.textPrimary });
   });
   y2 -= 60;
 
-  // EPBD-kobling - forventede EU-krav (ikke vedtatt)
-  seksjonHeader(side2, "EU-direktivet (EPBD 2024) - forventede krav", 40, y2, fontBold);
+  // EPBD (2024/1275) for BOLIGER: nasjonale bestandsmål, ikke individuelle
+  // merkekrav. Samme fremstilling som EpbdStatus i frontend.
+  seksjonHeader(side2, "EU-direktivet (EPBD 2024) - hva betyr det for boliger?", 40, y2, fontBold);
   y2 -= 18;
-  side2.drawText(safePDF("Norsk implementering er ikke endelig vedtatt. Tallene under er forventet retning."), {
+  side2.drawText(safePDF("Direktivet stiller ikke krav til hver enkelt bolig. Norsk innføring er ikke vedtatt."), {
     x: 40, y: y2, size: 8, font: fontNormal, color: COLORS.textMuted,
   });
   y2 -= 18;
 
   const epbdMerker = ["A","B","C","D","E","F","G"];
   const idxDagens  = epbdMerker.indexOf(merke?.merke || "G");
-  const idxNytt    = epbdMerker.indexOf(merkePotensial?.merke || "C");
-  const grense2030 = epbdMerker.indexOf("E");
-  const grense2033 = epbdMerker.indexOf("D");
+  const idxNytt    = epbdMerker.indexOf(merkePotensial?.merke || merke?.merke || "G");
+  const utsatt     = idxDagens >= epbdMerker.indexOf("F");
+  const middels    = !utsatt && idxDagens >= epbdMerker.indexOf("D");
+  const status     = utsatt
+    ? { tekst: "Trolig prioritert", farge: COLORS.accent }
+    : middels
+    ? { tekst: "Kan bli berørt på sikt", farge: COLORS.textSecondary }
+    : { tekst: "Godt posisjonert", farge: COLORS.enova };
 
   const epbdRader = [
-    { år: "2025", lbl: "I dag",                kravMerke: merke?.merke || "-", status: "Naverende",
-      farge: COLORS.textSecondary },
-    { år: "2030", lbl: "Forventet EU-krav",    kravMerke: "E",
-      status: idxDagens <= grense2030 ? "Oppfyller" : "Ma oppgraderes",
-      farge:  idxDagens <= grense2030 ? COLORS.enova : COLORS.accent },
-    { år: "2033", lbl: "Forventet skjerping",  kravMerke: "D",
-      status: idxDagens <= grense2033 ? "Oppfyller" : "Ma oppgraderes",
-      farge:  idxDagens <= grense2033 ? COLORS.enova : COLORS.accent },
+    { år: "2030", lbl: "Snittforbruket i boligmassen ned 16 %",           status: "",           farge: COLORS.textSecondary },
+    { år: "2035", lbl: "Snittforbruket ned 20-22 %",                      status: "",           farge: COLORS.textSecondary },
+    { år: "Fokus", lbl: "Minst 55 % av kuttet i de dårligste byggene (typisk F/G)", status: "", farge: COLORS.textSecondary },
+    { år: "Din bolig", lbl: `Estimert merke ${merke?.merke || "-"} i dag`, status: status.tekst, farge: status.farge },
   ];
 
   epbdRader.forEach((r, i) => {
@@ -650,21 +658,18 @@ async function lagPDF(data, pakke) {
       color: i % 2 === 0 ? COLORS.background : COLORS.card,
     });
     side2.drawText(safePDF(r.år), { x: 50, y: rowY, size: 9, font: fontBold, color: COLORS.primary });
-    side2.drawText(safePDF(r.lbl), { x: 100, y: rowY, size: 8.5, font: fontNormal, color: COLORS.textSecondary });
-    side2.drawText(safePDF(`Merke ${r.kravMerke}`), { x: 270, y: rowY, size: 9, font: fontBold, color: COLORS.textPrimary });
-    side2.drawText(safePDF(r.status), { x: 420, y: rowY, size: 9, font: fontBold, color: r.farge });
+    side2.drawText(safePDF(r.lbl), { x: 110, y: rowY, size: 8.5, font: fontNormal, color: COLORS.textSecondary });
+    if (r.status) side2.drawText(safePDF(r.status), { x: 420, y: rowY, size: 9, font: fontBold, color: r.farge });
   });
   y2 -= epbdRader.length * 22 + 6;
 
   // Etter-tiltak-konklusjon
   if (idxNytt < idxDagens) {
-    const oppfyller2030 = idxNytt <= grense2030;
-    const oppfyller2033 = idxNytt <= grense2033;
-    const konklusjon = oppfyller2030 && oppfyller2033
-      ? `Med anbefalte tiltak (nytt merke ${merkePotensial?.merke}): oppfyller bade 2030- og 2033-kravene.`
-      : oppfyller2030
-        ? `Med anbefalte tiltak (nytt merke ${merkePotensial?.merke}): oppfyller 2030-kravet, ligger naer 2033-grensen.`
-        : `Med anbefalte tiltak (nytt merke ${merkePotensial?.merke}): oppfyller ikke fullt ut 2030-kravet - vurder flere tiltak.`;
+    const konklusjon = !utsatt
+      ? `Med anbefalte tiltak (estimert merke ${merkePotensial?.merke}) står boligen sterkere hvis kravene til boliger skjerpes.`
+      : idxNytt <= epbdMerker.indexOf("E")
+        ? `Med anbefalte tiltak (estimert merke ${merkePotensial?.merke}) flyttes boligen ut av gruppen som mest sannsynlig prioriteres.`
+        : `Med anbefalte tiltak (estimert merke ${merkePotensial?.merke}) går boligen i riktig retning, men er fortsatt i den mest utsatte gruppen.`;
     side2.drawRectangle({
       x: 40, y: y2 - 22, width: LAYOUT.contentWidth, height: 22,
       color: COLORS.enovaLight,
@@ -757,12 +762,12 @@ async function lagPDF(data, pakke) {
     const rowY = y4 - i * 22;
     if (rowY < 80) return;
     side4.drawRectangle({ x: 40, y: rowY - 4, width: LAYOUT.contentWidth, height: 20, color: i % 2 === 0 ? COLORS.background : COLORS.card });
-    const netto = (t.kostnad_snitt || 0) - (t.støtte_max || 0);
+    const netto = (t.kostnad_snitt || 0) - estStøtte(t);
     const tb    = t.tilbakebetaling <= 30 ? `${t.tilbakebetaling} år` : ">30 år";
     const cells = [
       t.navn?.slice(0, 28) || "-",
       `${Math.round((t.kostnad_snitt||0)/1000)}k kr`,
-      `inntil ${Math.round((t.støtte_max||0)/1000)}k kr`,
+      estStøtte(t) > 0 ? `ca. ${Math.round(estStøtte(t)/1000)}k kr` : "Ingen",
       `${Math.round(netto/1000)}k kr`,
       `${(t.besparelse_kr||0).toLocaleString("no")} kr`,
       tb,
@@ -780,7 +785,7 @@ async function lagPDF(data, pakke) {
   // Total
   if (y4 > 80) {
     side4.drawRectangle({ x: 40, y: y4 - 18, width: LAYOUT.contentWidth, height: 22, color: COLORS.enovaLight, borderRadius: 3 });
-    side4.drawText(safePDF("Total Enova-støtte (inntil):"), {
+    side4.drawText(safePDF("Estimert Enova-støtte totalt:"), {
       x: 50, y: y4 - 12, size: 10, font: fontBold, color: COLORS.primary,
     });
     side4.drawText(safePDF(fmtKr(totEnovaStøtte)), {
@@ -816,10 +821,10 @@ async function lagPDF(data, pakke) {
       yd -= 56;
 
       // Tall-rad
-      const netto = (t.kostnad_snitt || 0) - (t.støtte_max || 0);
+      const netto = (t.kostnad_snitt || 0) - estStøtte(t);
       const fakta = [
         ["Kostnad",     `${fmtKr(t.kostnad_min || 0)} - ${fmtKr(t.kostnad_max || 0)}`],
-        ["Enova-støtte (inntil)", fmtKr(t.støtte_max || 0)],
+        ["Enova-støtte (estimert)", fmtStøtte(t)],
         ["Netto kostnad", fmtKr(netto)],
         ["Årlig besparelse", fmtKrÅr(t.besparelse_kr || 0)],
         ["Tilbakebetaling", t.tilbakebetaling <= 30 ? `${t.tilbakebetaling} år` : "Lang sikt"],
@@ -955,7 +960,7 @@ async function lagPDF(data, pakke) {
     const ry = y8 - i * 26;
     if (ry < 200) return;
     side8.drawRectangle({ x: 40, y: ry - 22, width: LAYOUT.contentWidth, height: 26, color: i % 2 === 0 ? COLORS.background : COLORS.card });
-    side8.drawText(safePDF(`${t.navn} (inntil ${fmtKr(t.støtte_max || 0)})`), {
+    side8.drawText(safePDF(`${t.navn} (${fmtStøtte(t)})`), {
       x: 50, y: ry - 8, size: 9, font: fontBold, color: COLORS.primary,
     });
     side8.drawText(safePDF(DOKS[t.id] || "Faktura fra godkjent fagperson + tekniske spesifikasjoner"), {
