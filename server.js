@@ -728,27 +728,93 @@ const CLAUDE_API_KEY =
   "";
 
 // Modell-ID fra miljøvariabel, så den kan byttes uten kodeendring når en modell
-// pensjoneres. Chat og nyheter svarte HTTP 500 i produksjon i desember 2026.
-const CLAUDE_MODEL = process.env.CLAUDE_MODEL || "claude-sonnet-5-5";
+// pensjoneres. Standard er Claude Sonnet 5.5.
+const STANDARD_MODELL = "claude-sonnet-5-5";
 
-async function callClaude({ system, messages, max_tokens = 600 }) {
+// Pensjonerte modeller svarer 404 (not_found_error). Står en av disse i
+// CLAUDE_MODEL i Railway, bruker vi standardmodellen i stedet og logger en advarsel.
+const PENSJONERTE_MODELLER = new Set([
+  "claude-sonnet-4-5-20250929",
+  "claude-opus-4-1-20250805",
+  "claude-opus-4-20250514",
+  "claude-sonnet-4-20250514",
+  "claude-3-haiku-20240307",
+  "claude-3-7-sonnet-20250219",
+  "claude-3-5-haiku-20241022",
+  "claude-3-opus-20240229",
+  "claude-3-5-sonnet-20241022",
+  "claude-3-5-sonnet-20240620",
+  "claude-3-sonnet-20240229",
+]);
+
+function velgModell(fraMiljo) {
+  const navn = (fraMiljo || "").trim();
+  if (!navn) return STANDARD_MODELL;
+  if (PENSJONERTE_MODELLER.has(navn)) {
+    console.warn(`⚠️  CLAUDE_MODEL=${navn} er pensjonert. Bruker ${STANDARD_MODELL}. Fjern eller endre CLAUDE_MODEL i Railway.`);
+    return STANDARD_MODELL;
+  }
+  return navn;
+}
+
+const CLAUDE_MODEL = velgModell(process.env.CLAUDE_MODEL);
+
+// Modeller som støtter automatisk reserve-modell på serveren (fallbacks: "default")
+// når sikkerhetsfilteret avslår en forespørsel.
+const STOTTER_FALLBACK = new Set([
+  "claude-sonnet-5-5",
+  "claude-opus-5-5",
+  "claude-opus-5",
+  "claude-fable-5-1",
+  "claude-fable-5-2",
+]);
+
+// Kall Claude. Returnerer den samlede teksten fra svaret.
+// Claude Sonnet 5.5 tenker før den svarer (adaptiv tenkning). Tenkningen teller
+// mot max_tokens, og svaret kan starte med en «thinking»-blokk. Derfor:
+//  - effort "low": korte, raske svar til chat og tekstgenerering
+//  - romslig max_tokens
+//  - vi leser bare blokker av typen "text", ikke content[0]
+async function callClaude({ system, messages, max_tokens = 2000 }) {
   if (!CLAUDE_API_KEY) throw new Error("Claude API-nøkkel mangler (sett CLAUDE_API_KEY i Railway)");
-  const body = { model: CLAUDE_MODEL, max_tokens, messages };
+  const body = {
+    model: CLAUDE_MODEL,
+    max_tokens,
+    messages,
+    output_config: { effort: "low" },
+  };
   if (system) body.system = system;
+  const headers = {
+    "x-api-key": CLAUDE_API_KEY,
+    "anthropic-version": "2023-06-01",
+    "content-type": "application/json",
+  };
+  if (STOTTER_FALLBACK.has(CLAUDE_MODEL)) {
+    body.fallbacks = "default";
+    headers["anthropic-beta"] = "server-side-fallback-2026-07-01";
+  }
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
-    headers: {
-      "x-api-key": CLAUDE_API_KEY,
-      "anthropic-version": "2023-06-01",
-      "content-type": "application/json",
-    },
+    headers,
     body: JSON.stringify(body),
   });
   if (!res.ok) {
     const err = await res.text();
-    throw new Error(`Claude API ${res.status}: ${err}`);
+    throw new Error(`Claude API ${res.status} (modell ${CLAUDE_MODEL}): ${err}`);
   }
-  return res.json();
+  const data = await res.json();
+  if (data.stop_reason === "refusal") {
+    throw new Error(`Claude avslo forespørselen (${data.stop_details?.category || "ukjent kategori"})`);
+  }
+  const tekst = (data.content || [])
+    .filter(b => b.type === "text")
+    .map(b => b.text)
+    .join("")
+    .trim();
+  if (data.stop_reason === "max_tokens") {
+    console.warn(`[CLAUDE] Svaret ble kuttet ved max_tokens=${max_tokens}`);
+  }
+  return tekst;
 }
 
 // 7. Chat
@@ -772,11 +838,12 @@ app.post("/api/chat", async (req, res) => {
       ...tidligere,
       { role: "user", content: melding },
     ];
-    const response = await callClaude({
+    const claudeSvar = await callClaude({
+      max_tokens: 2000,
       system: "Du er en hjelpsom energirådgiver for BoligEffekt. Du hjelper norske boligeiere med generelle spørsmål om energimerking (A-G skala), Enova-støtte, TEK17, EPBD 2024 og energioppgradering av boliger. Svar alltid på norsk. Vær konkret og hjelpsom. VIKTIG: Du skal IKKE gi spesifikke beregninger, tiltaksplaner, prioriteringer, Enova-søknadsveiledning eller detaljerte anbefalinger for enkeltboliger - dette er premiuminnhold som kun er tilgjengelig i en BoligEffekt-rapport. Hvis noen ber om slike detaljer, svar at dette får de i en rapport fra BoligEffekt. Du kan snakke generelt om temaene, men ikke erstatte rapporten.",
       messages,
     });
-    const svar = response.content[0]?.text || "Beklager, prøv igjen.";
+    const svar = claudeSvar || "Beklager, prøv igjen.";
     console.log("[CHAT] Svar lengde:", svar.length);
     res.json({ svar });
   } catch (err) {
@@ -798,14 +865,14 @@ app.post("/api/nyheter", async (req, res) => {
   }
   console.log("[NYHETER] Henter ferske nyheter fra Claude...");
   try {
-    const response = await callClaude({
-      max_tokens: 1200,
+    const claudeSvar = await callClaude({
+      max_tokens: 4000,
       messages: [{
         role: "user",
         content: `Lag 5 korte, faktabaserte oppsummeringer om norsk energimerking, Enova-støtteordninger, EPBD-direktivet, TEK17 og boligoppgradering i Norge. VIKTIG: Ikke finn på nyhetshendelser, datoer eller kilder – beskriv kun faktisk gjeldende regelverk og ordninger du er sikker på. Bruk "kilde" til å angi hvilket tema/regelverk det gjelder (f.eks. "Enova-ordningen", "EPBD 2024"), og sett "dato" til "${new Date().toLocaleDateString("nb-NO")}" (genereringsdato). Svar KUN med JSON-array uten annen tekst:\n[{"tittel":"...","sammendrag":"...","dato":"DD.MM.ÅÅÅÅ","kilde":"..."},...]`
       }],
     });
-    const tekst = response.content[0]?.text || "[]";
+    const tekst = claudeSvar || "[]";
     const match = tekst.match(/\[[\s\S]*\]/);
     if (!match) throw new Error("Ingen JSON i svar");
     const nyheter = JSON.parse(match[0]);
@@ -823,6 +890,7 @@ const PORT = process.env.PORT || 4000;
 app.listen(PORT, () => {
   console.log(`✅ BoligEffekt backend kjører på port ${PORT}`);
   console.log(`   CLAUDE_API_KEY: ${CLAUDE_API_KEY ? "OK" : "MANGLER – chat og nyheter vil feile!"}`);
+  console.log(`   CLAUDE_MODEL:   ${CLAUDE_MODEL}`);
   console.log(`   RESEND_API_KEY: ${process.env.RESEND_API_KEY ? "OK" : "MANGLER – e-post vil feile!"}`);
   console.log(`   FRONTEND_URL:   ${process.env.FRONTEND_URL || "ikke satt"}`);
 });
