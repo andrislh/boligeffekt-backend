@@ -147,15 +147,26 @@ function kategoriFor(res) {
   return res.kategori || (res.bolig?.id === "leilighet" ? "boligblokk" : "småhus");
 }
 
-// Merket etter hvert steg (kopi av planSteg i frontend)
+// Merket etter hvert steg (kopi av planSteg i frontend).
+// besparelse_kr og tilbakebetaling regnes om til det steget sparer etter stegene før,
+// slik at kronene kan legges sammen uten å telle samme varme to ganger.
 function planSteg(resultat, tiltak) {
   const fastDel = resultat.fastLevertPerM2 ?? 59;
   const oppvDel = resultat.oppvLevertPerM2 ?? Math.max((resultat.kwhPerM2 || 0) - fastDel, 10);
-  let rest = 1;
+  const oppvKwh = resultat.oppvarmingKwh ?? resultat.totalKwh ?? 0;
+  let restMerke = 1, restKr = 1, restKwh = 1;
   return tiltak.map(t => {
-    rest *= 1 - (t.kWh_pct || 0);
-    const kwhEtter = Math.round(fastDel + oppvDel * rest);
-    return { ...t, kwhEtter, merkeEtter: karakterFor(kwhEtter, resultat.areal, kategoriFor(resultat)) };
+    // Solceller virker på strømregningen, ikke på oppvarmingen, og overlapper ikke
+    const sol = t.id === "solceller";
+    const besparelse_kr = Math.round((t.besparelse_kr || 0) * (sol ? 1 : restKr));
+    const besparelse_kwh = Math.round(sol ? (t.produksjon_kwh || 0) : oppvKwh * restKwh * (t.kWh_pct || 0));
+    restMerke *= 1 - (t.merke_pct ?? t.kWh_pct ?? 0);
+    restKr    *= 1 - (t.kr_pct ?? t.kWh_pct ?? 0);
+    restKwh   *= 1 - (t.kWh_pct || 0);
+    const kwhEtter = Math.round(fastDel + oppvDel * restMerke);
+    return { ...t, besparelse_kr, besparelse_kwh,
+      tilbakebetaling: besparelse_kr > 0 ? Math.min(99, Math.round(nettoKostnad(t) / besparelse_kr)) : 99,
+      kwhEtter, merkeEtter: karakterFor(kwhEtter, resultat.areal, kategoriFor(resultat)) };
   });
 }
 
@@ -524,7 +535,7 @@ function tegnPlan(r, d) {
       { tone: "nøytral", tittel: "Tips om rekkefølgen" });
   }
   r.tekst(
-    "Merket etter hvert steg er et estimat. Når flere tiltak kombineres, sparer de litt mindre enn summen av hvert enkelt, og det er tatt med her." +
+    "Merket etter hvert steg er et estimat. Når flere tiltak kombineres, sparer de mindre enn summen av hvert enkelt. Det er trukket fra her, så kronene kan legges sammen." +
     (harVP ? " Energimerket regnes ut fra hvor mye energi boligen kjøper. En varmepumpe kan derfor flytte merket mye, selv om huset ikke blir tettere." : ""),
     { size: 8.5 });
 }
@@ -711,8 +722,7 @@ function tegnSøknad(r, d, res) {
 
   // Søknadstekst
   r.overskrift("Tekst du kan bruke i søknaden");
-  const grunnlag = res.oppvarmingKwh ?? res.totalKwh ?? 0;
-  const enovaKwh = enova.reduce((s, t) => s + Math.round(grunnlag * (t.kWh_pct || 0)), 0);
+  const enovaKwh = enova.reduce((s, t) => s + t.besparelse_kwh, 0);
   const enovaBes = enova.reduce((s, t) => s + (t.besparelse_kr || 0), 0);
   const sok = `Jeg søker om støtte til energitiltak i boligen min. Boligen er bygget i perioden ${d.bygLabel} og har i dag estimert energimerke ${d.merkeNå}. ` +
     `Tiltakene jeg planlegger er: ${enova.map(t => t.navn).join(", ")}. Forventet energibesparelse er ca. ${tall(enovaKwh)} kWh per år, ` +
@@ -747,7 +757,10 @@ function tegnAvslutning(r, d, res) {
 
   r.overskrift("Antakelser bak tallene");
   [
-    `Energipris: vektet ut fra oppvarmingen du oppga${res.oppvData?.label ? ` (${res.oppvData.label})` : ""}.`,
+    ...(Number(res.strømpris) > 0 ? [`Strømpris: ${Number(res.strømpris).toFixed(2).replace(".", ",")} kr per kWh med energiledd i nettleien og avgifter. ` +
+      (res.norgespris ? "Det er Norgespris for 2027." : "Det er snittet for området ditt de siste to årene, etter strømstøtte.")] : []),
+    `Oppvarming: ${res.oppvData?.label || "ikke oppgitt"}.`,
+    "Kostnader: markedsanslag etter størrelsen på boligen, ikke tilbud.",
     "Energimerket: Enovas karakterskala fra 1. januar 2026. Fjernvarme og biobrensel teller 0,45, strøm 1.",
     `Klimasone: ${d.klimaLabel}.`,
     `U-verdier: typiske for byggeår ${d.bygLabel}, ikke målt.`,
@@ -786,7 +799,7 @@ async function lagPDF(data, pakke) {
   const sluttMerke = steg.length ? steg[steg.length - 1].merkeEtter : (res.merkePotensial?.merke || merkeNå);
   const totInv = rensede.reduce((s, t) => s + (t.kostnad_snitt || 0), 0);
   const totStøtte = Math.min(rensede.reduce((s, t) => s + estStøtte(t), 0), ENOVA_MAKS_PER_BOLIG);
-  const totBes = rensede.reduce((s, t) => s + (t.besparelse_kr || 0), 0);
+  const totBes = steg.reduce((s, t) => s + (t.besparelse_kr || 0), 0);
 
   const d = {
     pakke,

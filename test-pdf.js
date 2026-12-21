@@ -160,6 +160,14 @@ const mockData = {
   assert("Leilighet bruker boligblokk-skalaen", karakterFor(110, 65, "boligblokk") === "C" && karakterFor(110, 65) === "B");
   const steg = planSteg(mockData.resultat, mockData.resultat.tiltak.slice(0, 2));
   assert("planSteg gir lavere kWh etter hvert steg", steg[1].kwhEtter < steg[0].kwhEtter && steg[0].kwhEtter < mockData.resultat.kwhPerM2 + 1);
+  // Kronene i planen skal ikke telle samme varme to ganger: 1 - 0,85 * 0,65 = 44,75 % av oppvarmingen
+  const base = { ...mockData.resultat, oppvarmingKwh: 20000, weightedCost: 1.3 };
+  const to = [{ id: "a", kostnad_snitt: 10000, besparelse_kr: 3900, kWh_pct: 0.15 }, { id: "b", kostnad_snitt: 10000, besparelse_kr: 9100, kWh_pct: 0.35 }];
+  const plan2 = planSteg(base, to);
+  const sumKr = plan2.reduce((s, t) => s + t.besparelse_kr, 0), sumKwh = plan2.reduce((s, t) => s + t.besparelse_kwh, 0);
+  assert(`Planen trekker fra overlapp (${sumKr} kr, ${sumKwh} kWh)`, sumKr === 11635 && sumKwh === 8950);
+  const medSol = planSteg(base, [...to, { id: "solceller", kostnad_snitt: 122500, besparelse_kr: 6099, kWh_pct: 0, kr_pct: 0, produksjon_kwh: 5950 }]);
+  assert("Solceller overlapper ikke med oppvarmingstiltak", medSol[2].besparelse_kr === 6099 && medSol[2].besparelse_kwh === 5950);
   const { tiltak: rens, alternativer } = rensTiltak(mockData.resultat.tiltak);
   assert("Bare én varmepumpe regnes med når to er valgt",
     rens.filter(t => ["varmepumpe_ll","varmepumpe_lv","bergvarme"].includes(t.id)).length === 1 && alternativer.length === 1);

@@ -214,7 +214,7 @@ async function sendEpostOppgradering(epostAdresse, pdfBytes, data) {
   const totInv    = valgte.reduce((s, t) => s + (t.kostnad_snitt || 0), 0);
   const totStøtte = sumStøtte(valgte);
   const netto     = Math.max(0, totInv - totStøtte);
-  const totBes    = valgte.reduce((s, t) => s + (t.besparelse_kr || 0), 0);
+  const totBes    = steg.reduce((s, t) => s + (t.besparelse_kr || 0), 0);
   const harEnova  = valgte.some(t => t.kategori === "enova_kvalifisert");
   const sider     = (await PDFDocument.load(pdfBytes)).getPageCount();
   const kr        = n => `${Math.round(n || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ")} kr`;
@@ -530,34 +530,34 @@ app.post("/api/lead", async (req, res) => {
 
 // 5b. Feedback fra FREE_MODE
 app.post("/api/feedback", async (req, res) => {
-  const { betalingsvilje, kommentar, merke } = req.body || {};
+  const { nyttig, kommentar, merke } = req.body || {};
 
-  const GYLDIG_VALG = ["199", "399", "nei"];
-  if (!betalingsvilje || !GYLDIG_VALG.includes(betalingsvilje))
+  const GYLDIG_VALG = ["ja", "delvis", "nei"];
+  if (!GYLDIG_VALG.includes(nyttig))
     return res.status(400).json({ feil: "Ugyldig valg" });
   if (kommentar && (typeof kommentar !== "string" || kommentar.length > 1000))
     return res.status(400).json({ feil: "Ugyldig kommentar" });
   if (merke && (typeof merke !== "string" || !/^[A-G]?$/.test(merke)))
     return res.status(400).json({ feil: "Ugyldig merke" });
 
-  const sValg     = escHtml(betalingsvilje);
+  const sValg     = escHtml(nyttig);
   const sKomm     = escHtml(kommentar || "(ingen kommentar)");
   const sMerke    = escHtml(merke || "-");
   const sNår      = new Date().toLocaleString("nb-NO");
 
-  console.log(`[FEEDBACK] valg=${sValg} merke=${sMerke} kommentar="${(kommentar||"").slice(0,120)}"`);
+  console.log(`[FEEDBACK] nyttig=${sValg} merke=${sMerke} kommentar="${(kommentar||"").slice(0,120)}"`);
 
   try {
     await resend.emails.send({
       from: FROM_EMAIL,
       to: LEAD_MOTTAKER,
-      subject: `Feedback FREE_MODE: ${sValg}`,
+      subject: `Tilbakemelding fra BoligEffekt: ${sValg}`,
       html: `
         <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;background:#f0ede8;padding:0 0 28px">
           <div style="background:#1b3a5c;padding:22px 28px"><h2 style="color:white;margin:0;font-size:18px">BoligEffekt - Feedback</h2></div>
           <div style="padding:24px 28px">
             <table style="width:100%;border-collapse:collapse;background:white;border-radius:10px;overflow:hidden">
-              ${[["Ville du betalt?", sValg], ["Energimerke", sMerke], ["Tidspunkt", sNår], ["Kommentar", sKomm]]
+              ${[["Var dette nyttig?", sValg], ["Energimerke", sMerke], ["Tidspunkt", sNår], ["Kommentar", sKomm]]
                 .map(([k, v]) => `<tr><td style="padding:11px 16px;color:#6b7a8d;font-size:13px;border-bottom:1px solid #f0ede8;width:38%">${k}</td><td style="padding:11px 16px;color:#0f2540;font-size:13px;border-bottom:1px solid #f0ede8;white-space:pre-wrap">${v}</td></tr>`).join("")}
             </table>
           </div>
