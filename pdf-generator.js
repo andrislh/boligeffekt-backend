@@ -111,8 +111,12 @@ function wrapText(text, font, size, maxWidth) {
 // toLocaleString("no") gir smalt mellomrom (U+202F/U+00A0) i nyere Node.
 // Bruk vanlig mellomrom så tallene ser like ut overalt.
 function tall(n) { return Math.round(Number(n) || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, " "); }
-function fmtKr(n) { return `${tall(n)} kr`; }
-function fmtKrÅr(n) { return `${tall(n)} kr/år`; }
+// Kroner er anslag, så de vises i hele hundre. Summer regnes av de avrundede tallene, slik at leseren
+// kan legge dem sammen selv. Samme avrunding som avrund() og kr() i frontend.
+function avrund(n) { return Math.round((Number(n) || 0) / 100) * 100; }
+function avrundSpenn(n) { const trinn = n >= 100000 ? 5000 : 1000; return Math.round((Number(n) || 0) / trinn) * trinn; }
+function fmtKr(n) { return n > 0 && n < 50 ? "under 100 kr" : `${tall(avrund(n))} kr`; }
+function fmtKrÅr(n) { return `${fmtKr(n)}/år`; }
 
 // ─────────────────────────────────────────────────────────────
 // FORRETNINGSREGLER (samme som frontend)
@@ -168,6 +172,14 @@ function planSteg(resultat, tiltak) {
       tilbakebetaling: besparelse_kr > 0 ? Math.min(99, Math.round(nettoKostnad(t) / besparelse_kr)) : 99,
       kwhEtter, merkeEtter: karakterFor(kwhEtter, resultat.areal, kategoriFor(resultat)) };
   });
+}
+
+// Samlet kostnad, støtte og besparelse for planen (kopi av planSum i frontend)
+function planSum(steg) {
+  const legg = verdi => steg.reduce((s, t) => s + avrund(verdi(t)), 0);
+  const totInv = legg(t => t.kostnad_snitt);
+  const totStøtte = Math.min(legg(estStøtte), ENOVA_MAKS_PER_BOLIG);
+  return { totInv, totStøtte, totBes: legg(t => t.besparelse_kr), totNetto: Math.max(0, totInv - totStøtte) };
 }
 
 // Du installerer ikke to varmepumper. Hvis flere er valgt, regner vi med den
@@ -412,9 +424,9 @@ function tegnForside(r, d) {
 
   // Nøkkeltall: fire kort
   const kort = [
-    ["Sparer per år", fmtKr(d.totBes), COLORS.green],
+    ["Sparer per år", `ca. ${fmtKr(d.totBes)}`, COLORS.green],
     ["Enova-støtte (estimert)", d.totStøtte > 0 ? `ca. ${fmtKr(d.totStøtte)}` : "Ingen", d.totStøtte > 0 ? COLORS.green : COLORS.ink],
-    ["Kostnad etter støtte", fmtKr(d.totNetto), COLORS.ink],
+    ["Kostnad etter støtte", `ca. ${fmtKr(d.totNetto)}`, COLORS.ink],
     ["Betaler seg på", d.totBes > 0 ? `ca. ${Math.max(1, Math.round(d.totNetto / d.totBes))} år` : "-", COLORS.ink],
   ];
   const gap = 10, kW = (W - gap * 3) / 4, kH = 62;
@@ -432,7 +444,7 @@ function tegnForside(r, d) {
   T(side, "Boligen", X + 20, y - 24, f.sansMed, 10, COLORS.ink);
   const rader = [
     ["Byggeår", d.bygLabel], ["Boligtype", d.boligLabel], ["Oppvarmet areal", d.areal ? `${d.areal} m²` : "-"],
-    ["Klimasone", d.klimaLabel], ["Oppvarming i dag", d.oppvLabel], ["Energi per år", d.totalKwh ? `ca. ${tall(d.totalKwh)} kWh` : "-"],
+    ["Sted", d.klimaLabel], ["Oppvarming i dag", d.oppvLabel], ["Energi per år", d.totalKwh ? `ca. ${tall(avrund(d.totalKwh))} kWh` : "-"],
   ];
   const kolW = (W - 40) / 3;
   rader.forEach(([k, v], i) => {
@@ -503,7 +515,7 @@ function tegnPlan(r, d) {
     nøkkeltall(r.side, X + 48, yy - 4, W - 64, [
       ["Kostnad", `ca. ${fmtKr(t.kostnad_snitt || 0)}`],
       ["Enova", estStøtte(t) > 0 ? `ca. ${fmtKr(estStøtte(t))}` : "Ingen støtte", estStøtte(t) > 0 ? COLORS.green : COLORS.muted],
-      ["Sparer", `${fmtKr(t.besparelse_kr || 0)}/år`],
+      ["Sparer", `ca. ${fmtKr(t.besparelse_kr || 0)}/år`],
       ["Betaler seg", betalerSeg(t)],
     ], f, { verdiSize: 9.5 });
     r.y -= h + 10;
@@ -516,8 +528,8 @@ function tegnPlan(r, d) {
   nøkkeltall(r.side, X + 20, r.y - 20, W - 40, [
     ["Samlet kostnad", `ca. ${fmtKr(d.totInv)}`],
     ["Enova-støtte", d.totStøtte > 0 ? `ca. ${fmtKr(d.totStøtte)}` : "Ingen", d.totStøtte > 0 ? COLORS.green : COLORS.ink],
-    ["Etter støtte", fmtKr(d.totNetto)],
-    ["Sparer per år", fmtKr(d.totBes), COLORS.green],
+    ["Etter støtte", `ca. ${fmtKr(d.totNetto)}`],
+    ["Sparer per år", `ca. ${fmtKr(d.totBes)}`, COLORS.green],
   ], f, { verdiSize: 11 });
   r.y -= sumH + 14;
 
@@ -545,15 +557,15 @@ function tegnNåtilstand(r, d, res) {
   const X = LAYOUT.marginX, W = LAYOUT.contentWidth;
   const byg = res.bygData || {};
   r.nySide("Boligen i dag", "Slik er boligen bygget",
-    `Verdiene er typiske for boliger fra ${d.bygLabel}. De er ikke målt i din bolig.`);
+    `Verdiene er typiske for boliger fra ${d.bygLabel}, med vinduene du har oppgitt. De er ikke målt i din bolig.`);
 
   // U-verdier
   const rader = [
-    ["Yttervegger", byg.u_vegg, "W/m²K"],
-    ["Tak og loft", byg.u_tak, "W/m²K"],
+    ["Yttervegger", res.u_vegg ?? byg.u_vegg, "W/m²K"],
+    ["Tak og loft", res.u_tak ?? byg.u_tak, "W/m²K"],
     ["Gulv mot grunn", byg.u_gulv, "W/m²K"],
-    ["Vinduer", byg.u_vindu, "W/m²K"],
-    ["Lufttetthet (n50)", byg.lufttetthet, "luftvekslinger per time"],
+    ["Vinduer", res.u_vindu ?? byg.u_vindu, "W/m²K"],
+    ["Lufttetthet (n50)", res.lufttetthet ?? byg.lufttetthet, "luftvekslinger per time"],
   ];
   const radH = 24;
   const h = rader.length * radH + 40;
@@ -565,16 +577,20 @@ function tegnNåtilstand(r, d, res) {
     const ry = r.y - 46 - i * radH;
     if (i > 0) r.side.drawLine({ start: { x: X + 20, y: ry + 15 }, end: { x: X + W - 20, y: ry + 15 }, thickness: 0.5, color: COLORS.line });
     T(r.side, k, X + 20, ry, f.sans, 9.5, COLORS.ink);
-    Thøyre(r.side, v != null ? `${String(v).replace(".", ",")} ${enhet}` : "-", X + W - 20, ry, f.sansMed, 9.5, COLORS.ink);
+    Thøyre(r.side, v != null ? `${String(Math.round(v * 100) / 100).replace(".", ",")} ${enhet}` : "-", X + W - 20, ry, f.sansMed, 9.5, COLORS.ink);
   });
   r.y -= h + 22;
 
   // Varmetap
   r.overskrift("Hvor varmen forsvinner");
-  const seg = [
-    ["Yttervegger", 28, hex("#1B3A5C")], ["Vinduer og dører", 22, hex("#46688C")],
-    ["Tak og loft", 20, hex("#7D97B2")], ["Luftlekkasje", 18, hex("#B9C6D3")], ["Gulv", 12, hex("#D8CDBC")],
-  ];
+  // Regnet ut for boligen i frontend (W/K per del). Eldre nettsideversjoner sender det ikke.
+  const v = res.varmetap;
+  const deler = v
+    ? [["Yttervegger", v.vegg], ["Vinduer", v.vindu], ["Tak og loft", v.tak], ["Luft og ventilasjon", v.luft], ["Gulv", v.gulv], ["Kuldebroer", v.kuldebro]]
+    : [["Yttervegger", 28], ["Vinduer og dører", 22], ["Tak og loft", 20], ["Luftlekkasje", 18], ["Gulv", 12]];
+  const sum = deler.reduce((s, [, del]) => s + del, 0);
+  const farger = ["#1B3A5C", "#46688C", "#7D97B2", "#B9C6D3", "#D8CDBC", "#B7A78F"].map(hex);
+  const seg = deler.map(([lbl, del], i) => [lbl, 100 * del / sum, farger[i]]);
   r.plass(70);
   let cx = X;
   seg.forEach(([, pct, farge], i) => {
@@ -585,7 +601,7 @@ function tegnNåtilstand(r, d, res) {
   r.y -= 34;
   let lx = X;
   seg.forEach(([lbl, pct, farge]) => {
-    const tekst = `${lbl} ${pct} %`;
+    const tekst = `${lbl} ${Math.round(pct)} %`;
     const w = 14 + f.sans.widthOfTextAtSize(tekst, 8) + 16;
     if (lx + w > X + W) { lx = X; r.y -= 14; }
     boks(r.side, lx, r.y - 1, 8, 8, { r: 2, color: farge });
@@ -593,7 +609,8 @@ function tegnNåtilstand(r, d, res) {
     lx += w;
   });
   r.y -= 16;
-  r.tekst("Typisk fordeling for en enebolig. Den faktiske fordelingen i ditt hus kan bare måles ved en befaring.", { size: 8.5 });
+  r.tekst(v ? "Regnet ut fra byggeår, areal og vinduer. Den faktiske fordelingen i ditt hus kan bare måles ved en befaring."
+    : "Typisk fordeling for en enebolig. Den faktiske fordelingen i ditt hus kan bare måles ved en befaring.", { size: 8.5 });
   r.y -= 10;
 
   // Hva betyr karakteren
@@ -602,29 +619,6 @@ function tegnNåtilstand(r, d, res) {
     (d.sluttMerke !== d.merkeNå ? `Med planen i denne rapporten kan den nå estimert merke ${d.sluttMerke}.` : "Planen flytter ikke merket, men kan likevel gi lavere strømregning."),
     { color: COLORS.ink });
   r.y -= 10;
-
-  // EPBD
-  r.overskrift("EUs bygningsdirektiv (EPBD 2024)");
-  r.tekst("Direktivet stiller ikke krav til hver enkelt bolig, og norsk innføring er ikke vedtatt. For boliger setter det mål for gjennomsnittet:", { size: 9 });
-  const idx = MERKER.indexOf(d.merkeNå || "G");
-  const status = idx >= MERKER.indexOf("F") ? ["Trolig prioritert", COLORS.gold]
-    : idx >= MERKER.indexOf("D") ? ["Kan bli berørt på sikt", COLORS.muted] : ["Godt posisjonert", COLORS.green];
-  const epbd = [
-    ["2030", "Snittforbruket i boligmassen ned 16 %"],
-    ["2035", "Snittforbruket ned 20-22 %"],
-    ["Fokus", "Minst 55 % av kuttet i de dårligste byggene (typisk F og G)"],
-    ["Din bolig", `Estimert merke ${d.merkeNå} i dag`, status],
-  ];
-  const eh = epbd.length * 22 + 16;
-  r.plass(eh);
-  boks(r.side, X, r.y - eh, W, eh, { r: 12, color: COLORS.card, borderColor: COLORS.line });
-  epbd.forEach(([år, tekst, st], i) => {
-    const ry = r.y - 22 - i * 22;
-    T(r.side, år, X + 20, ry, f.sansMed, 9, COLORS.accent);
-    T(r.side, tekst, X + 90, ry, f.sans, 9, COLORS.ink);
-    if (st) Thøyre(r.side, st[0], X + W - 20, ry, f.sansMed, 9, st[1]);
-  });
-  r.y -= eh + 12;
 }
 
 const DOKS = {
@@ -657,12 +651,12 @@ function tiltakKort(r, t, { visDoks }) {
     ["Kostnad", `ca. ${fmtKr(t.kostnad_snitt || 0)}`],
     ["Enova (estimert)", fmtStøtte(t), estStøtte(t) > 0 ? COLORS.green : COLORS.muted],
     ["Etter støtte", `ca. ${fmtKr(nettoKostnad(t))}`],
-    ["Sparer", `${fmtKr(t.besparelse_kr || 0)}/år`],
+    ["Sparer", `ca. ${fmtKr(t.besparelse_kr || 0)}/år`],
     ["Betaler seg", betalerSeg(t)],
   ], f, { verdiSize: 9.5 });
   yy -= 34;
   r.side.drawLine({ start: { x: X + 20, y: yy + 10 }, end: { x: X + W - 20, y: yy + 10 }, thickness: 0.5, color: COLORS.line });
-  T(r.side, `Vanlig prisspenn: ${tall(t.kostnad_min || 0)} - ${fmtKr(t.kostnad_max || 0)}`, X + 20, yy - 4, f.sans, 8.5, COLORS.muted);
+  T(r.side, `Vanlig prisspenn: ${tall(avrundSpenn(t.kostnad_min))} - ${tall(avrundSpenn(t.kostnad_max))} kr`, X + 20, yy - 4, f.sans, 8.5, COLORS.muted);
   if (doks) T(r.side, `Enova krever: ${doks}`, X + 20, yy - 18, f.sans, 8.5, COLORS.muted);
   r.y -= h + 10;
 }
@@ -725,7 +719,7 @@ function tegnSøknad(r, d, res) {
   const enovaKwh = enova.reduce((s, t) => s + t.besparelse_kwh, 0);
   const enovaBes = enova.reduce((s, t) => s + (t.besparelse_kr || 0), 0);
   const sok = `Jeg søker om støtte til energitiltak i boligen min. Boligen er bygget i perioden ${d.bygLabel} og har i dag estimert energimerke ${d.merkeNå}. ` +
-    `Tiltakene jeg planlegger er: ${enova.map(t => t.navn).join(", ")}. Forventet energibesparelse er ca. ${tall(enovaKwh)} kWh per år, ` +
+    `Tiltakene jeg planlegger er: ${enova.map(t => t.navn).join(", ")}. Forventet energibesparelse er ca. ${tall(avrund(enovaKwh))} kWh per år, ` +
     `tilsvarende ca. ${fmtKr(enovaBes)} i lavere energikostnader per år.`;
   const innW = W - 40;
   const h = høydeAvsnitt(sok, f.sans, 9.5, innW) + 28;
@@ -758,18 +752,20 @@ function tegnAvslutning(r, d, res) {
   r.overskrift("Antakelser bak tallene");
   [
     ...(Number(res.strømpris) > 0 ? [`Strømpris: ${Number(res.strømpris).toFixed(2).replace(".", ",")} kr per kWh med energiledd i nettleien og avgifter. ` +
-      (res.norgespris ? "Det er Norgespris for 2027." : "Det er snittet for området ditt de siste to årene, etter strømstøtte.")] : []),
+      (res.norgespris ? "Det er Norgespris for 2027." : `Det er snittet for området siden januar 2025${res.bolig?.id === "hytte" ? ". Hytter får ikke strømstøtte" : ", etter strømstøtte"}.`)] : []),
     `Oppvarming: ${res.oppvData?.label || "ikke oppgitt"}.`,
     "Kostnader: markedsanslag etter størrelsen på boligen, ikke tilbud.",
     "Energimerket: Enovas karakterskala fra 1. januar 2026. Fjernvarme og biobrensel teller 0,45, strøm 1.",
-    `Klimasone: ${d.klimaLabel}.`,
+    res.klima?.kommune
+      ? `Klima: normalt klima i ${res.klima.kommune} kommune (Meteorologisk institutt, 1991-2020). Det påvirker forbruk og kostnad, ikke energimerket.`
+      : `Klima: ${d.klimaLabel}.`,
     `U-verdier: typiske for byggeår ${d.bygLabel}, ikke målt.`,
     "Enova-satser: gjeldende fra august 2025. De kan endres, så sjekk enova.no før du søker.",
     "Besparelsen gjelder oppvarmingen. Strøm til lys, utstyr og varmtvann er regnet som uendret.",
   ].forEach(a => r.tekst(`- ${a}`, { size: 9, color: COLORS.ink }));
   r.y -= 10;
 
-  r.merknad("Tallene er estimater, ikke målinger. Faktisk besparelse avhenger av utførelsen, vanene i huset og strømprisen. En energirådgiver kan måle U-verdier og lufttetthet og utstede offisielt energimerke. Denne rapporten er steget før det.",
+  r.merknad("Tallene er estimater, ikke målinger. Faktisk besparelse avhenger av utførelsen, vanene i huset og strømprisen. En energirådgiver kan måle U-verdier og lufttetthet. Offisiell energiattest lager du hos Enova, selv eller med hjelp fra en energirådgiver.",
     { tone: "gull", tittel: "Dette er ikke et offisielt energimerke" });
 }
 
@@ -797,9 +793,7 @@ async function lagPDF(data, pakke) {
 
   const merkeNå = res.merke?.merke || karakterFor(res.kwhPerM2 || 0, res.areal, kategoriFor(res));
   const sluttMerke = steg.length ? steg[steg.length - 1].merkeEtter : (res.merkePotensial?.merke || merkeNå);
-  const totInv = rensede.reduce((s, t) => s + (t.kostnad_snitt || 0), 0);
-  const totStøtte = Math.min(rensede.reduce((s, t) => s + estStøtte(t), 0), ENOVA_MAKS_PER_BOLIG);
-  const totBes = steg.reduce((s, t) => s + (t.besparelse_kr || 0), 0);
+  const { totInv, totStøtte, totBes, totNetto } = planSum(steg);
 
   const d = {
     pakke,
@@ -808,7 +802,7 @@ async function lagPDF(data, pakke) {
     kwhNå: res.kwhPerM2 || 0,
     kwhEtter: steg.length ? steg[steg.length - 1].kwhEtter : res.kwhPerM2 || 0,
     steg, alternativer, valgtVarmepumpe,
-    totInv, totStøtte, totBes, totNetto: Math.max(0, totInv - totStøtte),
+    totInv, totStøtte, totBes, totNetto,
     enovaAntall: rensede.filter(t => t.kategori === "enova_kvalifisert").length,
     bygLabel: res.bygData?.label || "-",
     boligLabel: res.bolig?.label || "-",
@@ -849,4 +843,4 @@ async function lagPDF(data, pakke) {
   return bytes;
 }
 
-module.exports = { lagPDF, safePDF, wrapText, COLORS, TYPO, LAYOUT, planSteg, karakterFor, rensTiltak };
+module.exports = { lagPDF, safePDF, wrapText, COLORS, TYPO, LAYOUT, fmtKr, planSteg, planSum, karakterFor, rensTiltak };
