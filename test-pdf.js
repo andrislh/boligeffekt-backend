@@ -13,7 +13,7 @@
 const fs = require("fs");
 const path = require("path");
 const { PDFDocument } = require("pdf-lib");
-const { lagPDF, safePDF, planSteg, karakterFor, rensTiltak } = require("./pdf-generator");
+const { lagPDF, safePDF, fmtKr, planSum, planSteg, karakterFor, rensTiltak } = require("./pdf-generator");
 
 let assertionsRun = 0;
 let assertionsFailed = 0;
@@ -168,6 +168,11 @@ const mockData = {
   assert(`Planen trekker fra overlapp (${sumKr} kr, ${sumKwh} kWh)`, sumKr === 11635 && sumKwh === 8950);
   const medSol = planSteg(base, [...to, { id: "solceller", kostnad_snitt: 122500, besparelse_kr: 6099, kWh_pct: 0, kr_pct: 0, produksjon_kwh: 5950 }]);
   assert("Solceller overlapper ikke med oppvarmingstiltak", medSol[2].besparelse_kr === 6099 && medSol[2].besparelse_kwh === 5950);
+  // Beløp vises i hele hundre, og summen er lik summen av det leseren ser per steg
+  assert("fmtKr runder til hele hundre", fmtKr(10340) === "10 300 kr" && fmtKr(30) === "under 100 kr" && fmtKr(0) === "0 kr");
+  const sum2 = planSum(plan2);
+  assert(`Planens sum er summen av avrundede steg (${sum2.totBes} kr)`, sum2.totBes === plan2.reduce((s, t) => s + Math.round(t.besparelse_kr / 100) * 100, 0));
+  assert("Enova-støtten er aldri over 100 000 kr", planSum([{ støtte_snitt: 80000 }, { støtte_snitt: 60000 }]).totStøtte === 100000);
   const { tiltak: rens, alternativer } = rensTiltak(mockData.resultat.tiltak);
   assert("Bare én varmepumpe regnes med når to er valgt",
     rens.filter(t => ["varmepumpe_ll","varmepumpe_lv","bergvarme"].includes(t.id)).length === 1 && alternativer.length === 1);

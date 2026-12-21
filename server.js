@@ -8,7 +8,7 @@ const helmet      = require("helmet");
 const rateLimit   = require("express-rate-limit");
 const { Resend }  = require("resend");
 const { PDFDocument, rgb, StandardFonts } = require("pdf-lib");
-const { lagPDF, planSteg, rensTiltak } = require("./pdf-generator");
+const { lagPDF, fmtKr, planSteg, planSum, rensTiltak } = require("./pdf-generator");
 const leads = require("./leads");
 const crypto = require("crypto");
 
@@ -154,7 +154,7 @@ function fmtStøtteK(t) { const v = estStøtte(t); return v > 0 ? `ca. ${Math.ro
 
 // ── Send e-post: Energirapport ────────────────────────────────
 async function sendEpost(epostAdresse, pdfBytes, data) {
-  console.log("[E-POST] Sender Energirapport til:", epostAdresse);
+  console.log("[E-POST] Sender Energirapport");
   console.log("[E-POST] Fra:", FROM_EMAIL);
   data = escDeep(data);
   const { merke, kwhPerM2, tiltak } = data.resultat;
@@ -202,7 +202,7 @@ async function sendEpost(epostAdresse, pdfBytes, data) {
 
 // ── Send e-post: Oppgraderingsplan ────────────────────────────
 async function sendEpostOppgradering(epostAdresse, pdfBytes, data) {
-  console.log("[E-POST] Sender Oppgraderingsplan til:", epostAdresse);
+  console.log("[E-POST] Sender Oppgraderingsplan");
   console.log("[E-POST] Fra:", FROM_EMAIL);
   data = escDeep(data);
   const res = data.resultat;
@@ -211,13 +211,9 @@ async function sendEpostOppgradering(epostAdresse, pdfBytes, data) {
   const { tiltak: valgte } = rensTiltak(res.tiltak || []);
   const steg      = planSteg(res, valgte);
   const sluttMerke = steg.length ? steg[steg.length - 1].merkeEtter : merke.merke;
-  const totInv    = valgte.reduce((s, t) => s + (t.kostnad_snitt || 0), 0);
-  const totStøtte = sumStøtte(valgte);
-  const netto     = Math.max(0, totInv - totStøtte);
-  const totBes    = steg.reduce((s, t) => s + (t.besparelse_kr || 0), 0);
+  const { totInv, totStøtte, totBes, totNetto } = planSum(steg);
   const harEnova  = valgte.some(t => t.kategori === "enova_kvalifisert");
   const sider     = (await PDFDocument.load(pdfBytes)).getPageCount();
-  const kr        = n => `${Math.round(n || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ")} kr`;
   const tittel    = sluttMerke !== merke.merke ? `Din plan fra ${merke.merke} til ${sluttMerke}` : `Din oppgraderingsplan`;
   const serif     = "Georgia,'Times New Roman',serif";
   const sans      = "'DM Sans',Arial,Helvetica,sans-serif";
@@ -241,10 +237,10 @@ async function sendEpostOppgradering(epostAdresse, pdfBytes, data) {
               ${[
                 ["Energimerke i dag", `${merke.merke} (ca. ${kwhPerM2} kWh/m² per år)`],
                 ["Etter planen", `${sluttMerke} (estimert)`],
-                ["Samlet kostnad", `ca. ${kr(totInv)}`],
-                ["Enova-støtte (estimert)", totStøtte > 0 ? `ca. ${kr(totStøtte)}` : "Ingen"],
-                ["Kostnad etter støtte", kr(netto)],
-                ["Sparer per år", kr(totBes)],
+                ["Samlet kostnad", `ca. ${fmtKr(totInv)}`],
+                ["Enova-støtte (estimert)", totStøtte > 0 ? `ca. ${fmtKr(totStøtte)}` : "Ingen"],
+                ["Kostnad etter støtte", `ca. ${fmtKr(totNetto)}`],
+                ["Sparer per år", `ca. ${fmtKr(totBes)}`],
               ].map(([k, v], i) => `<tr${i ? ' style="border-top:1px solid #EFE9DF"' : ""}><td style="padding:8px 0;color:#5E554A">${k}</td><td style="padding:8px 0;text-align:right;font-weight:500">${v}</td></tr>`).join("")}
             </table>
           </div>
@@ -271,7 +267,7 @@ async function sendEpostOppgradering(epostAdresse, pdfBytes, data) {
           <p style="font-size:14px;line-height:1.6;color:#5E554A;margin:20px 0 0">Spørsmål? Svar på denne e-posten.</p>
         </div>
         <div style="padding:20px 32px 0;margin-top:24px;border-top:1px solid #E4DDD2">
-          <p style="color:#857B6F;font-size:12px;line-height:1.6;margin:0">Tallene er estimater fra BoligEffekt, ikke et offisielt energimerke. Offisielt energimerke krever en energirådgiver.</p>
+          <p style="color:#857B6F;font-size:12px;line-height:1.6;margin:0">Tallene er estimater fra BoligEffekt, ikke et offisielt energimerke. Offisiell energiattest lager du hos Enova, selv eller med hjelp fra en energirådgiver.</p>
         </div>
       </div>`,
     attachments: [{ filename: `BoligEffekt-oppgraderingsplan-merke-${merke.merke}.pdf`, content: Buffer.from(pdfBytes).toString("base64") }],
@@ -405,7 +401,7 @@ app.post("/api/send-rapport", async (req, res) => {
       sendteØkter.set(session_id, antall + 1);
       valgtPakke = pakke || session.metadata?.pakke || "energirapport";
     }
-    console.log("[RAPPORT] Kunde e-post:", kundeEpost, "| Pakke:", valgtPakke);
+    console.log("[RAPPORT] Pakke:", valgtPakke);
 
     // Generer PDF
     console.log("[RAPPORT] Genererer PDF...");
@@ -420,7 +416,7 @@ app.post("/api/send-rapport", async (req, res) => {
       await sendEpost(kundeEpost, pdfBytes, resultatData);
     }
 
-    console.log("[RAPPORT] E-post sendt OK til:", kundeEpost);
+    console.log("[RAPPORT] E-post sendt OK");
     res.json({ ok: true });
   } catch (err) {
     console.error("[RAPPORT] FEIL:", err.message);
@@ -508,7 +504,7 @@ app.post("/api/lead", async (req, res) => {
             <p style="font-size:12px;color:#1B3A5C;letter-spacing:0.06em;margin:0 0 6px">NY HENVENDELSE</p>
             <h1 style="font-family:Georgia,'Times New Roman',serif;font-weight:500;font-size:24px;margin:0 0 16px">${sNavn}, merke ${sMerke}</h1>
             <table style="width:100%;border-collapse:collapse;background:#FFFFFF;border:1px solid #E4DDD2;border-radius:12px">
-              ${[["Navn", sNavn], ["Telefon", sTelefon], ["E-post", sEpost], ["Region", sRegion], ["Energimerke", `Merke ${sMerke}`], ["Tidsramme", sTid], ["Tiltak", sTiltak],
+              ${[["Navn", sNavn], ["Telefon", sTelefon], ["E-post", sEpost], ["Sted", sRegion], ["Energimerke", `Merke ${sMerke}`], ["Tidsramme", sTid], ["Tiltak", sTiltak],
                  ["Samtykke til deling", samtykke === true ? "Ja" : "NEI, ikke formidle"],
                  ["Lagret i databasen", leadId != null ? `Ja (nr. ${leadId})` : "Nei, bare denne e-posten"]]
                 .map(([k, v], i) => `<tr><td style="padding:11px 16px;color:#5E554A;font-size:13px;${i ? "border-top:1px solid #EFE9DF;" : ""}width:38%;vertical-align:top">${k}</td><td style="padding:11px 16px;font-weight:500;font-size:13px;${i ? "border-top:1px solid #EFE9DF;" : ""}${(k === "Samtykke til deling" && samtykke !== true) || (k === "Lagret i databasen" && leadId == null) ? "color:#B45309" : ""}">${v}</td></tr>`).join("")}
@@ -545,7 +541,7 @@ app.post("/api/feedback", async (req, res) => {
   const sMerke    = escHtml(merke || "-");
   const sNår      = new Date().toLocaleString("nb-NO");
 
-  console.log(`[FEEDBACK] nyttig=${sValg} merke=${sMerke} kommentar="${(kommentar||"").slice(0,120)}"`);
+  console.log(`[FEEDBACK] nyttig=${sValg} merke=${sMerke}`);
 
   try {
     await resend.emails.send({
